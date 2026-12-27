@@ -21,6 +21,7 @@ dependencies = [
     "aiofiles==25.1.0",
     "pydantic==2.14.4",
     "demucs==4.1.0",
+    "numpy==2.4.3",
 ]
 
 [project.optional-dependencies]
