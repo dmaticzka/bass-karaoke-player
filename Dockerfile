@@ -112,6 +112,10 @@ CMD ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--
 # ---------------------------------------------------------------------------
 FROM runtime AS smoketest
 
+# Demucs imports NumPy when splitting stems; API startup alone does not catch
+# a missing NumPy dependency because splitting runs asynchronously.
+RUN python -c "import numpy; print('NumPy', numpy.__version__)"
+
 USER root
 RUN mkdir -p /tmp/smoke-data && chown player:player /tmp/smoke-data
 USER player
