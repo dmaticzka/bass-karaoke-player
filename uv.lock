@@ -105,7 +105,7 @@ requires-dist = [
     { name = "nvidia-npp", marker = "extra == 'gpu'", specifier = "==13.3.0.6" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "python-multipart", specifier = "==0.0.37" },
-    { name = "torchcodec", marker = "extra == 'gpu'", specifier = "==0.17.0" },
+    { name = "torchcodec", marker = "extra == 'gpu'", specifier = "==1.0.0" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.58.0" },
 ]
 provides-extras = ["gpu"]
@@ -974,11 +974,10 @@ wheels = [
 
 [[package]]
 name = "torchcodec"
-version = "0.17.0"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/98/986613945043b8beefd482c32c68fe20d7b9c79f28a5bd4da78a4144184e/torchcodec-0.17.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:aa5cf864c6a3ee42fa45961ec469ae359fbca448fb3440b86c84c9f77dd130aa", size = 9973805, upload-time = "2026-09-30T12:53:13.748Z" },
-    { url = "https://files.pythonhosted.org/packages/a8/6a/3e1cad0310001fb50a222406f16c983c7bf1dbdbae73ae26c63288ddc308/torchcodec-0.17.0-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7d58e5211ed6f04aca2bd57e6a6104f9993ceb36a290db31de3f4e6096148f0b", size = 9975758, upload-time = "2026-09-30T12:53:21.471Z" },
+    { url = "https://files.pythonhosted.org/packages/66/83/217cbee387a4c95d95eaf231944700472cd17a97d336bb3d226875f9e895/torchcodec-1.0.0-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:8c6e3b826fe8ba9250cf40887a728df15637a251edf0ee18dfee04f733b553da", size = 9981135, upload-time = "2026-12-02T09:48:17.526Z" },
 ]
 
 [[package]]

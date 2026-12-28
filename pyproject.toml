@@ -28,7 +28,7 @@ dependencies = [
 # GPU-accelerated audio decoding – only needed in the Docker runtime image.
 # torchcodec requires CUDA libs provided by nvidia-npp on Linux.
 gpu = [
-    "torchcodec==0.17.0",
+    "torchcodec==1.0.0",
     "nvidia-npp==13.3.0.6",
 ]
 
