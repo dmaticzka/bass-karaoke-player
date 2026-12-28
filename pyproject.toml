@@ -15,13 +15,13 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "fastapi==0.165.0",
-    "uvicorn[standard]==0.54.0",
-    "python-multipart==0.0.34",
+    "fastapi==0.168.3",
+    "uvicorn[standard]==0.58.0",
+    "python-multipart==0.0.37",
     "aiofiles==25.1.0",
     "pydantic==2.14.4",
     "demucs==4.1.0",
-    "numpy==2.4.3",
+    "numpy==2.5.5",
 ]
 
 [project.optional-dependencies]
@@ -29,7 +29,7 @@ dependencies = [
 # torchcodec requires CUDA libs provided by nvidia-npp on Linux.
 gpu = [
     "torchcodec==0.17.0",
-    "nvidia-npp==13.2.0.93",
+    "nvidia-npp==13.3.0.6",
 ]
 
 [dependency-groups]
@@ -37,11 +37,11 @@ dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
-    "httpx==0.28.1",
-    "ruff==0.17.6",
-    "mypy==2.4.1",
-    "types-aiofiles==25.1.0.20261107",
-    "playwright==1.65.2",
+    "httpx==0.29.0",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+    "types-aiofiles==25.1.0.20261220",
+    "playwright==1.66.1",
     "pytest-playwright==0.10.0",
 ]
 
