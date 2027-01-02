@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,7 @@ import pytest
 from backend.app.audio_processor import AudioProcessorError
 from backend.app.main import create_app
 from backend.app.models import Song, SongStatus, StemName
+from backend.app.rendering import VersionRenderer
 from backend.app.storage import SongStorage
 from fastapi.testclient import TestClient
 
@@ -32,16 +34,14 @@ def client(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("FRONTEND_DIR", "/nonexistent")  # skip static mount
 
     # Re-create app fresh for each test
-    import concurrent.futures
-
     import backend.app.main as main_module
 
     main_module.storage = SongStorage(data_dir)
     main_module.splitter = MagicMock()
-    main_module.processor = MagicMock()
     main_module.split_semaphore = asyncio.Semaphore(main_module.MAX_SPLIT_WORKERS)
-    main_module.process_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    main_module._in_progress.clear()
+    main_module.renderer = VersionRenderer(
+        main_module.storage, MagicMock(), max_workers=1, max_versions=50
+    )
 
     app = create_app()
     return TestClient(app, raise_server_exceptions=True)
@@ -512,7 +512,7 @@ class TestProcessStem:
             output_path.write_bytes(b"RIFF" + b"\x00" * 40)
             return output_path
 
-        main_module.processor.process.side_effect = fake_process
+        main_module.renderer.processor.process.side_effect = fake_process
 
         resp = client.post(
             "/api/songs/proc-song/stems/vocals/process",
@@ -542,7 +542,7 @@ class TestProcessStem:
         )
         assert resp.status_code == 200
         # Processor should NOT have been called (cache hit)
-        main_module.processor.process.assert_not_called()
+        main_module.renderer.processor.process.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -567,7 +567,6 @@ class TestFrontend:
         data_dir = tmp_path / "data"
         main_module.storage = SongStorage(data_dir)
         main_module.splitter = MagicMock()
-        main_module.processor = MagicMock()
 
         app = create_app()
         test_client = TestClient(app)
@@ -586,7 +585,6 @@ class TestFrontend:
         data_dir = tmp_path / "data"
         main_module.storage = SongStorage(data_dir)
         main_module.splitter = MagicMock()
-        main_module.processor = MagicMock()
 
         app = create_app()
         test_client = TestClient(app, raise_server_exceptions=False)
@@ -607,7 +605,6 @@ class TestFrontend:
         data_dir = tmp_path / "data"
         main_module.storage = SongStorage(data_dir)
         main_module.splitter = MagicMock()
-        main_module.processor = MagicMock()
 
         app = create_app()
         test_client = TestClient(app, raise_server_exceptions=False)
@@ -645,7 +642,6 @@ class TestFrontend:
         data_dir = tmp_path / "data"
         main_module.storage = SongStorage(data_dir)
         main_module.splitter = MagicMock()
-        main_module.processor = MagicMock()
 
         app = create_app()
         test_client = TestClient(app)
@@ -670,7 +666,6 @@ class TestFrontend:
         data_dir = tmp_path / "data"
         main_module.storage = SongStorage(data_dir)
         main_module.splitter = MagicMock()
-        main_module.processor = MagicMock()
 
         app = create_app()
         test_client = TestClient(app)
@@ -694,7 +689,6 @@ class TestFrontend:
         data_dir = tmp_path / "data"
         main_module.storage = SongStorage(data_dir)
         main_module.splitter = MagicMock()
-        main_module.processor = MagicMock()
 
         app = create_app()
         test_client = TestClient(app, raise_server_exceptions=False)
@@ -749,22 +743,17 @@ class TestLifespan:
         # The semaphore must not be locked (all 3 slots free after health check).
         assert not main_module.split_semaphore.locked()
 
-    def test_lifespan_creates_process_executor(
+    def test_lifespan_creates_version_renderer(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Lifespan must initialise a ThreadPoolExecutor for rubberband concurrency."""
-        import concurrent.futures
-
+        """Lifespan must initialise the VersionRenderer."""
         import backend.app.main as main_module
 
         monkeypatch.setattr(main_module, "DATA_DIR", tmp_path / "data")
-        monkeypatch.setattr(main_module, "MAX_PROCESS_WORKERS", 2)
-        app = create_app()
-        with TestClient(app) as client:
+        del main_module.renderer
+        with TestClient(create_app()) as client:
             client.get("/api/health")
-        assert isinstance(
-            main_module.process_executor, concurrent.futures.ThreadPoolExecutor
-        )
+        assert isinstance(main_module.renderer, VersionRenderer)
 
 
 # ---------------------------------------------------------------------------
@@ -866,8 +855,7 @@ class TestSplitSongTask:
         main_module.storage = storage
         main_module.splitter = mock_splitter
 
-        with patch("backend.app.main._process_version_task"):
-            _split_song_task(song.id)
+        _split_song_task(song.id)
 
         updated = storage.load_song(song.id)
         assert updated is not None
@@ -897,17 +885,16 @@ class TestSplitSongTask:
         main_module.storage = storage
         main_module.splitter = mock_splitter
 
-        with patch("backend.app.main._process_version_task"):
-            _split_song_task(song.id)
+        _split_song_task(song.id)
 
         updated = storage.load_song(song.id)
         assert updated is not None
         assert updated.status == SongStatus.READY
 
-    def test_split_song_pre_caches_default_version(
+    def test_split_song_renders_no_default_version(
         self, data_dir: Path, tmp_path: Path
     ) -> None:
-        """After successful splitting, the default version (0.0, 1.0) must be cached."""
+        """After successful splitting, nothing is rendered."""
         import backend.app.main as main_module
         from backend.app.main import _split_song_task
 
@@ -927,28 +914,13 @@ class TestSplitSongTask:
         mock_splitter = MagicMock()
         mock_splitter.split.return_value = stem_paths
 
-        def fake_process(
-            input_path: Path,
-            output_path: Path,
-            pitch_semitones: float = 0.0,
-            tempo_ratio: float = 1.0,
-        ) -> Path:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_bytes(b"\x00")
-            return output_path
-
-        mock_processor = MagicMock()
-        mock_processor.process.side_effect = fake_process
-
         main_module.storage = storage
         main_module.splitter = mock_splitter
-        main_module.processor = mock_processor
 
         _split_song_task(song.id)
 
-        from backend.app.models import VersionStatus
-
-        assert storage.version_status(song.id, 0.0, 1.0) == VersionStatus.READY
+        main_module.renderer.processor.process.assert_not_called()
+        assert not storage.processed_output_dir(song.id).exists()
 
 
 class TestGetStemEdgeCases:
@@ -1059,12 +1031,12 @@ class TestProcessStemEdgeCases:
 
         self._make_ready_song(data_dir)
         main_module.storage = SongStorage(data_dir)
-        main_module.processor.process.side_effect = AudioProcessorError(
+        main_module.renderer.processor.process.side_effect = AudioProcessorError(
             "rubberband failed"
         )
         resp = client.post(
             "/api/songs/ps-song/stems/vocals/process",
-            json={"pitch_semitones": 0.0, "tempo_ratio": 1.0},
+            json={"pitch_semitones": 1.0, "tempo_ratio": 1.0},
         )
         assert resp.status_code == 500
         assert resp.json()["detail"] == "Audio processing failed"
@@ -1161,7 +1133,7 @@ class TestGetProcessedStem:
             output_path.write_bytes(b"RIFF" + b"\x00" * 40)
             return output_path
 
-        main_module.processor.process.side_effect = fake_process
+        main_module.renderer.processor.process.side_effect = fake_process
         resp = client.get(
             "/api/songs/gps-song/stems/vocals/processed?pitch=2.0&tempo=0.9"
         )
@@ -1183,7 +1155,7 @@ class TestGetProcessedStem:
 
         resp = client.get("/api/songs/gps-song/stems/vocals/processed")
         assert resp.status_code == 200
-        main_module.processor.process.assert_not_called()
+        main_module.renderer.processor.process.assert_not_called()
 
     def test_audio_processor_error_returns_500(
         self, client: TestClient, data_dir: Path
@@ -1192,10 +1164,10 @@ class TestGetProcessedStem:
 
         self._make_ready_song(data_dir)
         main_module.storage = SongStorage(data_dir)
-        main_module.processor.process.side_effect = AudioProcessorError(
+        main_module.renderer.processor.process.side_effect = AudioProcessorError(
             "rubberband crashed"
         )
-        resp = client.get("/api/songs/gps-song/stems/vocals/processed")
+        resp = client.get("/api/songs/gps-song/stems/vocals/processed?pitch=1.0")
         assert resp.status_code == 500
         assert resp.json()["detail"] == "Audio processing failed"
 
@@ -1316,14 +1288,22 @@ class TestListVersions:
     def test_in_progress_version_shows_processing_status(
         self, client: TestClient, data_dir: Path
     ) -> None:
-        """An entry in _in_progress is exposed by list_versions as status='processing'."""
+        """A version being rendered is listed with status='processing'."""
         import backend.app.main as main_module
 
         self._make_ready_song(data_dir)
         main_module.storage = SongStorage(data_dir)
-        main_module._in_progress.add(("ver-song", 2.0, 1.5))
+        release = threading.Event()
+        main_module.renderer.processor.process.side_effect = lambda *a, **k: (
+            release.wait(5)
+        )
+        client.post(
+            "/api/songs/ver-song/versions",
+            json={"pitch_semitones": 2.0, "tempo_ratio": 1.5},
+        )
 
         resp = client.get("/api/songs/ver-song/versions")
+        release.set()
         assert resp.status_code == 200
         versions = resp.json()["versions"]
         processing = [v for v in versions if not v["is_default"]]
@@ -1331,37 +1311,6 @@ class TestListVersions:
         assert processing[0]["pitch_semitones"] == 2.0
         assert processing[0]["tempo_ratio"] == 1.5
         assert processing[0]["status"] == "processing"
-
-    def test_in_progress_entry_superseded_when_ready(
-        self, client: TestClient, data_dir: Path
-    ) -> None:
-        """A completed version in versions.json takes precedence over _in_progress.
-
-        If _process_version_task has already finished and called touch_version but
-        somehow the entry was not yet removed from _in_progress (e.g. a race), the
-        'ready' status from versions.json must win and the version must not appear
-        twice.
-        """
-        import backend.app.main as main_module
-
-        self._make_ready_song(data_dir)
-        storage = SongStorage(data_dir)
-        main_module.storage = storage
-        # Simulate a completed version committed to versions.json
-        for stem in StemName:
-            path = storage.processed_path("ver-song", stem, 2.0, 1.5)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"\x00" * 10)
-        storage.touch_version("ver-song", 2.0, 1.5)
-        # Also leave the stale _in_progress entry
-        main_module._in_progress.add(("ver-song", 2.0, 1.5))
-
-        resp = client.get("/api/songs/ver-song/versions")
-        assert resp.status_code == 200
-        versions = resp.json()["versions"]
-        non_default = [v for v in versions if not v["is_default"]]
-        assert len(non_default) == 1, "stale _in_progress must not create a duplicate"
-        assert non_default[0]["status"] == "ready"
 
     def test_song_not_found_returns_404(self, client: TestClient) -> None:
         resp = client.get("/api/songs/does-not-exist/versions")
@@ -1493,11 +1442,10 @@ class TestCreateVersion:
         self._make_ready_song(data_dir)
         main_module.storage = SongStorage(data_dir)
 
-        with patch("backend.app.main._process_version_task"):
-            resp = client.post(
-                "/api/songs/cv-song/versions",
-                json={"pitch_semitones": 2.0, "tempo_ratio": 1.2},
-            )
+        resp = client.post(
+            "/api/songs/cv-song/versions",
+            json={"pitch_semitones": 2.0, "tempo_ratio": 1.2},
+        )
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "processing"
@@ -1537,11 +1485,10 @@ class TestCreateVersion:
         # Only create 1 of 4 stems
         storage.processed_path("cv-song", StemName.BASS, 1.0, 1.0).write_bytes(b"\x00")
 
-        with patch("backend.app.main._process_version_task"):
-            resp = client.post(
-                "/api/songs/cv-song/versions",
-                json={"pitch_semitones": 1.0, "tempo_ratio": 1.0},
-            )
+        resp = client.post(
+            "/api/songs/cv-song/versions",
+            json={"pitch_semitones": 1.0, "tempo_ratio": 1.0},
+        )
         assert resp.status_code == 200
         assert resp.json()["status"] == "processing"
 
@@ -1578,49 +1525,6 @@ class TestCreateVersion:
             json={"pitch_semitones": 99.0, "tempo_ratio": 1.0},
         )
         assert resp.status_code == 422
-
-    def test_create_version_already_in_progress_skips_task(
-        self, client: TestClient, data_dir: Path
-    ) -> None:
-        """Calling create_version for an already-in-progress version must not
-        start a duplicate background task and must return status='processing'."""
-        import backend.app.main as main_module
-
-        self._make_ready_song(data_dir)
-        main_module.storage = SongStorage(data_dir)
-        main_module._in_progress.add(("cv-song", 2.0, 1.2))
-
-        with patch("backend.app.main._process_version_task") as mock_task:
-            resp = client.post(
-                "/api/songs/cv-song/versions",
-                json={"pitch_semitones": 2.0, "tempo_ratio": 1.2},
-            )
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "processing"
-        mock_task.assert_not_called()
-
-    def test_create_version_adds_to_in_progress_before_task_runs(
-        self, client: TestClient, data_dir: Path
-    ) -> None:
-        """create_version must add the (song_id, pitch, tempo) triple to
-        _in_progress synchronously in the endpoint — before the background task
-        thread even starts — so that list_versions immediately returns
-        status='processing' for any getVersions call that arrives after the
-        POST response is sent."""
-        import backend.app.main as main_module
-
-        self._make_ready_song(data_dir)
-        main_module.storage = SongStorage(data_dir)
-
-        with patch("backend.app.main._process_version_task"):
-            resp = client.post(
-                "/api/songs/cv-song/versions",
-                json={"pitch_semitones": 2.0, "tempo_ratio": 1.2},
-            )
-
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "processing"
-        assert ("cv-song", 2.0, 1.2) in main_module._in_progress
 
 
 # ---------------------------------------------------------------------------
@@ -1703,177 +1607,6 @@ class TestListVersionsEnriched:
 
 
 # ---------------------------------------------------------------------------
-# _process_version_task background task
-# ---------------------------------------------------------------------------
-
-
-class TestProcessVersionTask:
-    """Tests for the _process_version_task background task."""
-
-    def _make_ready_song(self, data_dir: Path) -> Song:
-        storage = SongStorage(data_dir)
-        song = Song(
-            id="pvt-song",
-            filename="track.mp3",
-            status=SongStatus.READY,
-            stems=list(StemName),
-        )
-        storage.save_song(song)
-        for stem in StemName:
-            path = storage.stem_path(song.id, stem)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"RIFF" + b"\x00" * 40)
-        return song
-
-    def test_song_not_found_returns_gracefully(self, data_dir: Path) -> None:
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        main_module.storage = SongStorage(data_dir)
-        _process_version_task("nonexistent", 1.0, 1.0)  # must not raise
-
-    def test_missing_stem_file_returns_gracefully(self, data_dir: Path) -> None:
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        storage = SongStorage(data_dir)
-        # Song exists but stem files do NOT exist on disk
-        song = Song(
-            id="pvt-no-stem",
-            filename="t.mp3",
-            status=SongStatus.READY,
-            stems=[StemName.VOCALS],
-        )
-        storage.save_song(song)
-        main_module.storage = storage
-        main_module.processor = MagicMock()
-        _process_version_task("pvt-no-stem", 1.0, 1.0)  # must not raise
-        main_module.processor.process.assert_not_called()
-
-    def test_processor_error_returns_gracefully(self, data_dir: Path) -> None:
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        self._make_ready_song(data_dir)
-        main_module.storage = SongStorage(data_dir)
-        main_module.processor = MagicMock()
-        main_module.processor.process.side_effect = AudioProcessorError("failed")
-        _process_version_task("pvt-song", 2.0, 1.0)  # must not raise
-
-    def test_successful_processing_touches_version(self, data_dir: Path) -> None:
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        self._make_ready_song(data_dir)
-        storage = SongStorage(data_dir)
-        main_module.storage = storage
-
-        def fake_process(input_path, output_path, pitch_semitones=0.0, tempo_ratio=1.0):
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_bytes(b"\x00")
-            return output_path
-
-        main_module.processor = MagicMock()
-        main_module.processor.process.side_effect = fake_process
-        _process_version_task("pvt-song", 1.0, 1.2)
-        tag = storage._make_version_tag(1.0, 1.2)
-        meta = storage.read_version_meta("pvt-song")
-        assert tag in meta
-        assert "accessed_at" in meta[tag]
-
-    def test_cached_stems_not_reprocessed(self, data_dir: Path) -> None:
-        """Stems that are already cached must not be passed to processor."""
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        self._make_ready_song(data_dir)
-        storage = SongStorage(data_dir)
-        main_module.storage = storage
-        # Pre-create all processed stems
-        for stem in StemName:
-            storage.processed_path("pvt-song", stem, 1.0, 1.0).write_bytes(b"\x00")
-
-        main_module.processor = MagicMock()
-        _process_version_task("pvt-song", 1.0, 1.0)
-        main_module.processor.process.assert_not_called()
-
-    def test_all_stems_processed_with_parallel_executor(self, data_dir: Path) -> None:
-        """All stems are submitted to the process_executor and version is marked ready."""
-        import concurrent.futures
-
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        self._make_ready_song(data_dir)
-        storage = SongStorage(data_dir)
-        main_module.storage = storage
-        main_module.process_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=4
-        )
-
-        def fake_process(
-            input_path: Path,
-            output_path: Path,
-            pitch_semitones: float = 0.0,
-            tempo_ratio: float = 1.0,
-        ) -> Path:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_bytes(b"\x00")
-            return output_path
-
-        main_module.processor = MagicMock()
-        main_module.processor.process.side_effect = fake_process
-        _process_version_task("pvt-song", 3.0, 0.8)
-
-        from backend.app.models import VersionStatus
-
-        assert storage.version_status("pvt-song", 3.0, 0.8) == VersionStatus.READY
-        assert main_module.processor.process.call_count == len(StemName)
-
-    def test_task_removes_from_in_progress_on_success(self, data_dir: Path) -> None:
-        """_process_version_task must remove the _in_progress entry added by
-        create_version once processing succeeds."""
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        self._make_ready_song(data_dir)
-        storage = SongStorage(data_dir)
-        main_module.storage = storage
-        main_module._in_progress.clear()
-        # Simulate the entry that create_version adds before scheduling the task.
-        main_module._in_progress.add(("pvt-song", 1.0, 1.2))
-
-        def fake_process(input_path, output_path, pitch_semitones=0.0, tempo_ratio=1.0):
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_bytes(b"\x00")
-            return output_path
-
-        main_module.processor = MagicMock()
-        main_module.processor.process.side_effect = fake_process
-        _process_version_task("pvt-song", 1.0, 1.2)
-
-        assert ("pvt-song", 1.0, 1.2) not in main_module._in_progress
-
-    def test_task_removes_from_in_progress_on_failure(self, data_dir: Path) -> None:
-        """_process_version_task must remove the _in_progress entry even when
-        processing fails (AudioProcessorError), so the UI does not stall forever."""
-        import backend.app.main as main_module
-        from backend.app.main import _process_version_task
-
-        self._make_ready_song(data_dir)
-        main_module.storage = SongStorage(data_dir)
-        main_module._in_progress.clear()
-        # Simulate the entry that create_version adds before scheduling the task.
-        main_module._in_progress.add(("pvt-song", 2.0, 1.0))
-        main_module.processor = MagicMock()
-        main_module.processor.process.side_effect = AudioProcessorError("boom")
-
-        _process_version_task("pvt-song", 2.0, 1.0)  # must not raise
-
-        assert ("pvt-song", 2.0, 1.0) not in main_module._in_progress
-
-
-# ---------------------------------------------------------------------------
 # touch_version via get_processed_stem
 # ---------------------------------------------------------------------------
 
@@ -1902,10 +1635,10 @@ class TestGetProcessedStemTouchesVersion:
         self._make_ready_song(data_dir)
         storage = SongStorage(data_dir)
         main_module.storage = storage
-        # Pre-create the processed stem
-        out = storage.processed_path("tv-song", StemName.VOCALS, 2.0, 1.0)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(b"RIFF" + b"\x00" * 40)
+        # Pre-create a complete version
+        for stem in StemName:
+            out = storage.processed_path("tv-song", stem, 2.0, 1.0)
+            out.write_bytes(b"RIFF" + b"\x00" * 40)
 
         resp = client.get(
             "/api/songs/tv-song/stems/vocals/processed?pitch=2.0&tempo=1.0"
@@ -2056,3 +1789,11 @@ def test_startup_marks_interrupted_splits_as_failed(
     assert updated is not None
     assert updated.status == SongStatus.ERROR
     assert updated.error_message == "Interrupted by a server restart"
+
+
+@pytest.mark.parametrize("query", ["pitch=13", "pitch=-13", "tempo=0.1", "tempo=5"])
+def test_processed_stem_rejects_out_of_range_parameters(
+    client: TestClient, query: str
+) -> None:
+    resp = client.get(f"/api/songs/any/stems/bass/processed?{query}")
+    assert resp.status_code == 422
