@@ -1576,3 +1576,52 @@ describe("PlayerSection version requests during splitting", () => {
     expect(usePlayerStore.getState().versions).toEqual([]);
   });
 });
+
+describe("PlayerSection when the open song goes away", () => {
+  beforeEach(() => {
+    vi.mocked(useOnlineStatus).mockReturnValue(true);
+  });
+
+  const closeSong = async () => {
+    await act(async () => {
+      usePlayerStore.setState({ activeSong: null });
+    });
+  };
+
+  it("stops playback and releases the audio", async () => {
+    usePlayerStore.setState({ activeSong: readySong });
+    await act(async () => {
+      render(<PlayerSection />);
+    });
+    await act(async () => {
+      fireEvent.click(document.querySelector("#play-pause-btn")!);
+    });
+    const eng = await import("../../audio/engine");
+    vi.mocked(eng.stopSources).mockClear();
+    vi.mocked(eng.clearStemNodes).mockClear();
+    await closeSong();
+    expect(eng.stopSources).toHaveBeenCalled();
+    expect(eng.clearStemNodes).toHaveBeenCalled();
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+  });
+
+  it("abandons a load in progress", async () => {
+    let resolveAudio!: (b: ArrayBuffer) => void;
+    vi.mocked(audioCache.fetchWithCache).mockReturnValue(
+      new Promise((r) => { resolveAudio = r; }),
+    );
+    usePlayerStore.setState({ activeSong: readySong });
+    await act(async () => {
+      render(<PlayerSection />);
+    });
+    const eng = await import("../../audio/engine");
+    vi.mocked(eng.wireStemNode).mockClear();
+    await closeSong();
+    await act(async () => {
+      resolveAudio(new ArrayBuffer(0));
+    });
+    expect(eng.wireStemNode).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().isLoading).toBe(false);
+    vi.mocked(audioCache.fetchWithCache).mockResolvedValue(new ArrayBuffer(0));
+  });
+});

@@ -813,7 +813,19 @@ export function PlayerSection() {
   // This effect runs whenever activeSong changes to load stems
   const prevSongId = useRef<string | null>(null);
   useEffect(() => {
-    if (!activeSong) return;
+    if (!activeSong) {
+      if (prevSongId.current === null) return;
+      prevSongId.current = null;
+      beginLoadRequest();
+      stopVersionPolling();
+      stopAll();
+      eng.clearStemNodes();
+      eng.clearOriginalNode();
+      setVersions([]);
+      setIsLoading(false);
+      setLoadError(null);
+      return;
+    }
     if (prevSongId.current === activeSong.id) return;
     prevSongId.current = activeSong.id;
 

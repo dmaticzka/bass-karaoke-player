@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { SongList } from "../../components/SongList";
 import { usePlayerStore } from "../../store/playerStore";
+import { api } from "../../api/client";
 import type { Song } from "../../types";
 
 vi.mock("../../audio/audioCache", () => ({
@@ -228,5 +229,35 @@ describe("SongList", () => {
     resetStore([readySong, splittingSong, queuedSong]);
     render(<SongList onLoadSong={vi.fn()} />);
     expect(screen.getAllByText("Load")).toHaveLength(3);
+  });
+});
+
+describe("SongList deleting the open song", () => {
+  const song = (id: string) => ({
+    id,
+    filename: `${id}.mp3`,
+    status: "ready" as const,
+    stems: [],
+  });
+
+  const deleteFirst = async (activeId: string) => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.mocked(api.deleteSong).mockResolvedValue(undefined as never);
+    vi.mocked(api.getSongs).mockResolvedValue({ songs: [song("b")] });
+    usePlayerStore.setState({ songs: [song("a"), song("b")], activeSong: song(activeId), songSortOrder: "alphabetical" });
+    render(<SongList onLoadSong={vi.fn()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete a" }));
+    });
+  };
+
+  it("closes the player", async () => {
+    await deleteFirst("a");
+    expect(usePlayerStore.getState().activeSong).toBeNull();
+  });
+
+  it("keeps the player for another song", async () => {
+    await deleteFirst("b");
+    expect(usePlayerStore.getState().activeSong?.id).toBe("b");
   });
 });
