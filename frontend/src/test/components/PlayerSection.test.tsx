@@ -463,7 +463,7 @@ describe("PlayerSection", () => {
     expect(vi.mocked(eng.playAll)).toHaveBeenCalled();
   });
 
-  it("handleApply with processStem failure falls back to plain stem URL", async () => {
+  it("handleApply with processStem failure shows an error instead of playing unprocessed audio", async () => {
     vi.mocked(api.processStem).mockRejectedValue(new Error("processing failed"));
     usePlayerStore.setState({ activeSong: readySong });
     await act(async () => {
@@ -472,12 +472,13 @@ describe("PlayerSection", () => {
     await act(async () => {
       usePlayerStore.setState({ pitch: 2, tempo: 100 });
     });
-    // Should not throw
+    vi.mocked(audioCache.fetchWithCache).mockClear();
     await act(async () => {
       fireEvent.click(document.querySelector("#apply-btn")!);
     });
-    // Falls back to plain stemUrl
-    expect(vi.mocked(api.stemUrl)).toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toMatch(/processing failed/);
+    expect(audioCache.fetchWithCache).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().activeVersion).toEqual({ pitch: 0, tempo: 1.0 });
     expect(usePlayerStore.getState().isLoading).toBe(false);
   });
 
@@ -1357,3 +1358,97 @@ describe("PlayerSection", () => {
   });
 });
 
+describe("PlayerSection playback and state regressions", () => {
+  beforeEach(() => {
+    vi.mocked(useOnlineStatus).mockReturnValue(true);
+    vi.mocked(api.processStem).mockResolvedValue(undefined as never);
+  });
+
+  const renderLoaded = async () => {
+    usePlayerStore.setState({ activeSong: readySong });
+    await act(async () => {
+      render(<PlayerSection />);
+    });
+  };
+  const click = async (selector: string) => {
+    await act(async () => {
+      fireEvent.click(document.querySelector(selector)!);
+    });
+  };
+  const tick = async (elapsed: number) => {
+    const eng = await import("../../audio/engine");
+    const onTick = vi.mocked(eng.startSeekTimer).mock.calls.at(-1)![1];
+    await act(async () => onTick(elapsed));
+  };
+
+  it("selecting Original resets the active version to normal tempo", async () => {
+    await renderLoaded();
+    await act(async () => {
+      usePlayerStore.setState({ activeVersion: { pitch: 0, tempo: 0.5 } });
+    });
+    await click(".original-item");
+    expect(usePlayerStore.getState().activeVersion).toEqual({ pitch: 0, tempo: 1.0 });
+  });
+
+  it("stops playback at the end of the song", async () => {
+    await renderLoaded();
+    await click("#play-pause-btn");
+    await tick(100);
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    expect(usePlayerStore.getState().startOffset).toBe(0);
+  });
+
+  it("keeps playing at the end of the song when looping", async () => {
+    await renderLoaded();
+    await act(async () => {
+      usePlayerStore.setState({ loopEnabled: true, loopStart: 10, loopEnd: 100 });
+    });
+    await click("#play-pause-btn");
+    await tick(100);
+    expect(usePlayerStore.getState().isPlaying).toBe(true);
+    expect(usePlayerStore.getState().startOffset).toBe(10);
+  });
+
+  it("keeps per-stem EQ when reloading stems", async () => {
+    await renderLoaded();
+    await act(async () => {
+      usePlayerStore.getState().setStemEqBand("bass", 0, 6);
+      usePlayerStore.setState({ pitch: 2 });
+    });
+    const eng = await import("../../audio/engine");
+    vi.mocked(eng.wireStemNode).mockClear();
+    await click("#apply-btn");
+    const bass = vi.mocked(eng.wireStemNode).mock.calls.find((c) => c[0] === "bass")!;
+    expect(bass[3][0]!.gain).toBe(6);
+  });
+
+  it("shows an error when Reset fails to load", async () => {
+    await renderLoaded();
+    vi.mocked(audioCache.fetchWithCache).mockRejectedValue(new Error("network down"));
+    await click("#reset-btn");
+    expect(screen.getByRole("alert").textContent).toMatch(/network down/);
+    vi.mocked(audioCache.fetchWithCache).mockResolvedValue(new ArrayBuffer(0));
+  });
+
+  it("ignores a version list that arrives after switching songs", async () => {
+    vi.useFakeTimers();
+    const version = { pitch_semitones: 3, tempo_ratio: 1.0, is_default: false, status: "processing" as const };
+    let resolveLate!: (v: { versions: (typeof version)[] }) => void;
+    vi.mocked(api.getVersions)
+      .mockResolvedValueOnce({ versions: [version] })
+      .mockReturnValueOnce(new Promise((r) => { resolveLate = r; }))
+      .mockResolvedValue({ versions: [] });
+    await renderLoaded();
+    await act(async () => {
+      vi.advanceTimersByTime(2100);
+    });
+    await act(async () => {
+      usePlayerStore.setState({ activeSong: { ...readySong, id: "s2" } });
+    });
+    await act(async () => {
+      resolveLate({ versions: [version] });
+    });
+    expect(usePlayerStore.getState().versions).toEqual([]);
+    vi.useRealTimers();
+  });
+});

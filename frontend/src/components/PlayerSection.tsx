@@ -251,15 +251,11 @@ export function PlayerSection() {
             // All stems confirmed cached — skip the POST trigger entirely.
             url = api.processedStemUrl(activeSong.id, stem, pitchSemitones, tempoRatio);
           } else {
-            try {
-              await api.processStem(activeSong.id, stem, {
-                pitch_semitones: pitchSemitones,
-                tempo_ratio: tempoRatio,
-              });
-              url = api.processedStemUrl(activeSong.id, stem, pitchSemitones, tempoRatio);
-            } catch {
-              url = api.stemUrl(activeSong.id, stem);
-            }
+            await api.processStem(activeSong.id, stem, {
+              pitch_semitones: pitchSemitones,
+              tempo_ratio: tempoRatio,
+            });
+            url = api.processedStemUrl(activeSong.id, stem, pitchSemitones, tempoRatio);
           }
         } else {
           url = api.stemUrl(activeSong.id, stem);
@@ -276,10 +272,11 @@ export function PlayerSection() {
 
     const stemVolumes = usePlayerStore.getState().stemVolumes;
     const stemMuted = usePlayerStore.getState().stemMuted;
+    const stemEq = usePlayerStore.getState().stemEq;
 
     for (const { stem, audio } of results) {
       const vol = stemMuted[stem] ? 0 : (stemVolumes[stem] ?? 1);
-      eng.wireStemNode(stem as StemName, audio, vol, globalEq);
+      eng.wireStemNode(stem as StemName, audio, vol, stemEq[stem] ?? globalEq);
     }
 
     const dur = eng.getDuration() * tempoRatio;
@@ -312,6 +309,7 @@ export function PlayerSection() {
     stopAll();
     eng.clearStemNodes();
     setIsOriginalActive(true);
+    setActiveVersion(0, 1.0);
     persistLastSelectedVersion(activeSong.id, 0, 1.0, true);
     setIsLoading(true);
     setLoadError(null);
@@ -329,10 +327,14 @@ export function PlayerSection() {
   };
 
 
+  const isStillActive = (songId: string) =>
+    usePlayerStore.getState().activeSong?.id === songId;
+
   const fetchVersions = async () => {
     if (!activeSong) return;
     try {
       const data = await api.getVersions(activeSong.id);
+      if (!isStillActive(activeSong.id)) return;
       applyVersions(data.versions);
     } catch {
       // ignore
@@ -345,6 +347,7 @@ export function PlayerSection() {
       if (!activeSong) return;
       try {
         const data = await api.getVersions(activeSong.id);
+        if (!isStillActive(activeSong.id)) return;
         applyVersions(data.versions);
       } catch {
         // ignore
@@ -382,6 +385,11 @@ export function PlayerSection() {
       if (s.loopEnabled && s.loopEnd !== null && elapsed >= s.loopEnd) {
         setStartOffset(s.loopStart ?? 0);
         setStartTime(eng.currentTime());
+        return;
+      }
+      const looping = s.loopEnabled && s.loopStart !== null && s.loopEnd !== null;
+      if (!looping && s.duration > 0 && elapsed >= s.duration) {
+        stopAll();
         return;
       }
       const clamped = Math.min(elapsed, s.duration);
@@ -705,11 +713,17 @@ export function PlayerSection() {
     setActiveVersion(0, 1.0);
     persistLastSelectedVersion(activeSong.id, 0, 1.0);
     setIsLoading(true);
+    setLoadError(null);
     try {
       await fetchAndDecodeStems(0, 1);
       if (requestId !== loadRequestRef.current) return;
       await fetchVersions();
       if (requestId === loadRequestRef.current && wasPlaying) playAll(savedOffset);
+    } catch (e) {
+      console.error("Reset failed:", e);
+      if (requestId === loadRequestRef.current) {
+        setLoadError((e as Error).message ?? "Failed to load stems.");
+      }
     } finally {
       if (requestId === loadRequestRef.current) setIsLoading(false);
     }

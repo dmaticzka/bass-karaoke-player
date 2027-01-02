@@ -327,3 +327,12 @@ describe("playerStore", () => {
     });
   });
 });
+
+describe("initStemControls EQ", () => {
+  it("seeds per-stem EQ from the global EQ", () => {
+    resetStore();
+    usePlayerStore.getState().setGlobalEqBand(0, 4);
+    usePlayerStore.getState().initStemControls(["bass"]);
+    expect(usePlayerStore.getState().stemEq["bass"]![0]!.gain).toBe(4);
+  });
+});

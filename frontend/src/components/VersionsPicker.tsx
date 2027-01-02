@@ -85,6 +85,7 @@ export function VersionsPicker({ onSelectVersion, onSelectOriginal }: Props) {
     }
     if (activeSong) {
       const data = await api.getVersions(activeSong.id);
+      if (usePlayerStore.getState().activeSong?.id !== activeSong.id) return;
       setVersions(data.versions);
     }
   };

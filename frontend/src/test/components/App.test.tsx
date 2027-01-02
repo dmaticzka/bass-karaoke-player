@@ -270,4 +270,24 @@ describe("App", () => {
   });
 
 
+
+  it("a late touchSong response does not switch back to a previous song", async () => {
+    let resolveTouch!: (s: Song) => void;
+    vi.mocked(api.getSongs).mockResolvedValue({ songs: [readySong] });
+    vi.mocked(api.touchSong).mockReturnValue(new Promise((r) => { resolveTouch = r; }));
+    await act(async () => {
+      render(<App />);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Load"));
+    });
+    const other = { ...readySong, id: "s2" };
+    await act(async () => {
+      usePlayerStore.setState({ activeSong: other });
+    });
+    await act(async () => {
+      resolveTouch(readySong);
+    });
+    expect(usePlayerStore.getState().activeSong?.id).toBe("s2");
+  });
 });

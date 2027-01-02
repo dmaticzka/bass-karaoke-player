@@ -29,7 +29,7 @@ import {
 } from "workbox-strategies";
 import { ExpirationPlugin } from "workbox-expiration";
 import { CacheableResponsePlugin } from "workbox-cacheable-response";
-import { isStemsCacheRoute } from "./swRoutes";
+import { isSongDataRoute, isStemsCacheRoute } from "./swRoutes";
 
 declare const self: ServiceWorkerGlobalScope;
 
@@ -94,13 +94,25 @@ registerRoute(
 );
 
 // ---------------------------------------------------------------------------
-// Runtime caching – individual song, config, and version endpoints
-// (StaleWhileRevalidate: always serve fast, update in background)
+// Runtime caching – individual song and version endpoints
+// (NetworkFirst: polling and post-delete refreshes must see current data)
 // ---------------------------------------------------------------------------
 
 registerRoute(
-  ({ url }) =>
-    url.pathname.startsWith("/api/songs/") || url.pathname === "/api/config",
+  ({ url }) => isSongDataRoute(url.pathname),
+  new NetworkFirst({
+    cacheName: "bass-karaoke-api-v1",
+    networkTimeoutSeconds: 5,
+    plugins: [new CacheableResponsePlugin({ statuses: [0, 200] })],
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Runtime caching – config (StaleWhileRevalidate)
+// ---------------------------------------------------------------------------
+
+registerRoute(
+  ({ url }) => url.pathname === "/api/config",
   new StaleWhileRevalidate({
     cacheName: "bass-karaoke-api-v1",
     plugins: [new CacheableResponsePlugin({ statuses: [0, 200] })],
