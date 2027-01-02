@@ -5,7 +5,7 @@ import { hasCached } from "../audio/audioCache";
 import type { Version } from "../types";
 
 interface Props {
-  onSelectVersion: (pitch: number, tempo: number) => Promise<void>;
+  onSelectVersion: (pitch: number, tempo: number) => void;
   onSelectOriginal?: () => void;
 }
 
@@ -15,6 +15,7 @@ export function VersionsPicker({ onSelectVersion, onSelectOriginal }: Props) {
   const activeSong = usePlayerStore((s) => s.activeSong);
   const setVersions = usePlayerStore((s) => s.setVersions);
   const isOriginalActive = usePlayerStore((s) => s.isOriginalActive);
+  const pending = usePlayerStore((s) => s.pendingTarget);
   // Subscribe to isLoading so the component re-renders when stem loading completes
   // and the client-cache indicator reflects the updated SW cache state.
   const isLoading = usePlayerStore((s) => s.isLoading);
@@ -81,7 +82,7 @@ export function VersionsPicker({ onSelectVersion, onSelectOriginal }: Props) {
       activeVersion.pitch === ver.pitch_semitones &&
       activeVersion.tempo === ver.tempo_ratio;
     if (isActive) {
-      await onSelectVersion(0, 1.0);
+      onSelectVersion(0, 1.0);
     }
     if (activeSong) {
       const data = await api.getVersions(activeSong.id);
@@ -92,9 +93,26 @@ export function VersionsPicker({ onSelectVersion, onSelectOriginal }: Props) {
 
   if (!activeSong) return null;
 
+  // A version being loaded may not be known to the server yet.
+  const listed =
+    pending?.kind === "version" &&
+    !versions.some(
+      (v) => v.pitch_semitones === pending.pitch && v.tempo_ratio === pending.tempo,
+    )
+      ? [
+          ...versions,
+          {
+            pitch_semitones: pending.pitch,
+            tempo_ratio: pending.tempo,
+            is_default: pending.pitch === 0 && pending.tempo === 1,
+            status: "processing" as const,
+          },
+        ]
+      : versions;
+
   const originalBubble = (
     <li
-      className={["original-item", isOriginalActive ? "active" : "", isOriginalCached ? "version-cached" : ""].filter(Boolean).join(" ")}
+      className={["original-item", isOriginalActive ? "active" : "", isOriginalCached ? "version-cached" : "", pending?.kind === "original" ? "version-loading" : ""].filter(Boolean).join(" ")}
       onClick={() => onSelectOriginal?.()}
       style={{ cursor: "pointer" }}
     >
@@ -103,12 +121,12 @@ export function VersionsPicker({ onSelectVersion, onSelectOriginal }: Props) {
   );
 
   const list =
-    versions.length === 0 ? (
+    listed.length === 0 ? (
       <ul className="versions-list">{originalBubble}</ul>
     ) : (
       <ul className="versions-list" id="versions-list">
         {originalBubble}
-        {versions.map((ver) => {
+        {listed.map((ver) => {
           const pitchStr =
             ver.pitch_semitones > 0
               ? `+${ver.pitch_semitones}`
@@ -121,6 +139,10 @@ export function VersionsPicker({ onSelectVersion, onSelectOriginal }: Props) {
             !isOriginalActive &&
             activeVersion.pitch === ver.pitch_semitones &&
             activeVersion.tempo === ver.tempo_ratio;
+          const isPending =
+            pending?.kind === "version" &&
+            pending.pitch === ver.pitch_semitones &&
+            pending.tempo === ver.tempo_ratio;
           const clickable = ver.status !== "processing";
           const isClientCached = cachedKeys.has(
             `${ver.pitch_semitones}-${ver.tempo_ratio}`,
@@ -133,6 +155,7 @@ export function VersionsPicker({ onSelectVersion, onSelectOriginal }: Props) {
                 "version-item",
                 isActive ? "active" : "",
                 isClientCached ? "version-cached" : "",
+                isPending ? "version-loading" : "",
                 ver.status === "processing" ? "status-processing" : "",
               ]
                 .filter(Boolean)

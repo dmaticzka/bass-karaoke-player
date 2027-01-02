@@ -370,6 +370,8 @@ a:hover { text-decoration: underline; }
   font-weight: 600;
 }
 .version-item.status-processing { animation: pulse 1.2s ease-in-out infinite; }
+.version-item.version-loading,
+.original-item.version-loading { animation: pulse 1.2s ease-in-out infinite; border-style: dashed; }
 .version-status-badge.status-partial { background: #4a4a4a; color: #ccc; }
 .version-item.version-cached,
 .original-item.version-cached { border-left: 3px solid var(--color-accent); padding-left: calc(0.65rem - 3px); }

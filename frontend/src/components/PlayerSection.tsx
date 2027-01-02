@@ -3,49 +3,18 @@ import { createPortal } from "react-dom";
 import { usePlayerStore } from "../store/playerStore";
 import { api } from "../api/client";
 import * as eng from "../audio/engine";
-import * as audioCache from "../audio/audioCache";
+import { createVersionLoader, readPreference, type Target } from "../audio/versionLoader";
 import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import { GlobalControls } from "./GlobalControls";
 import { StemsStack } from "./StemsStack";
 import { PlaybackBar } from "./PlaybackBar";
 import { LoopSection } from "./LoopSection";
 import { VersionsPicker } from "./VersionsPicker";
-import type { LoopHistoryItem, StemName, Version } from "../types";
+import type { LoopHistoryItem, Version } from "../types";
 import { getSongArtist, getSongTitle } from "../utils/songDisplay";
 
 const POLL_MS = 2000;
-const LAST_SELECTED_VERSIONS_KEY = "bass-karaoke-player:last-selected-versions";
 const LOOP_HISTORY_KEY_PREFIX = "bass-karaoke-player:loop-history";
-
-type LastSelectedVersion = { pitch: number; tempo: number; isOriginal?: boolean };
-type LastSelectedVersionsBySong = Record<string, LastSelectedVersion>;
-
-const readLastSelectedVersions = (): LastSelectedVersionsBySong => {
-  try {
-    const raw = window.localStorage.getItem(LAST_SELECTED_VERSIONS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-
-    const result: LastSelectedVersionsBySong = {};
-    for (const [songId, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!value || typeof value !== "object") continue;
-      const v = value as Record<string, unknown>;
-      if (v.isOriginal === true) {
-        result[songId] = { pitch: 0, tempo: 1.0, isOriginal: true };
-      } else {
-        const pitch = v.pitch;
-        const tempo = v.tempo;
-        if (typeof pitch === "number" && typeof tempo === "number") {
-          result[songId] = { pitch, tempo };
-        }
-      }
-    }
-    return result;
-  } catch {
-    return {};
-  }
-};
 
 const readLoopHistory = (songId: string): LoopHistoryItem[] => {
   try {
@@ -82,18 +51,14 @@ export function PlayerSection() {
   const activeSong = usePlayerStore((s) => s.activeSong);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const setIsPlaying = usePlayerStore((s) => s.setIsPlaying);
-  const setIsLoading = usePlayerStore((s) => s.setIsLoading);
-  const setDuration = usePlayerStore((s) => s.setDuration);
   const setStartOffset = usePlayerStore((s) => s.setStartOffset);
   const setStartTime = usePlayerStore((s) => s.setStartTime);
   const setVersions = usePlayerStore((s) => s.setVersions);
   const setPitch = usePlayerStore((s) => s.setPitch);
   const setTempo = usePlayerStore((s) => s.setTempo);
-  const setActiveVersion = usePlayerStore((s) => s.setActiveVersion);
   const initStemControls = usePlayerStore((s) => s.initStemControls);
   const setActiveSong = usePlayerStore((s) => s.setActiveSong);
   const updateSong = usePlayerStore((s) => s.updateSong);
-  const globalEq = usePlayerStore((s) => s.globalEq);
   const isLoading = usePlayerStore((s) => s.isLoading);
 
   const pitch = usePlayerStore((s) => s.pitch);
@@ -111,13 +76,11 @@ export function PlayerSection() {
   const renameLoopHistoryItem = usePlayerStore((s) => s.renameLoopHistoryItem);
   const clearLoopHistory = usePlayerStore((s) => s.clearLoopHistory);
   const setLoopHistory = usePlayerStore((s) => s.setLoopHistory);
-  const activeVersion = usePlayerStore((s) => s.activeVersion);
   const isOriginalActive = usePlayerStore((s) => s.isOriginalActive);
-  const setIsOriginalActive = usePlayerStore((s) => s.setIsOriginalActive);
   const [stemsCollapsed, setStemsCollapsed] = useState(false);
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [isPrecalculating, setIsPrecalculating] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadError = usePlayerStore((s) => s.loadError);
 
   const isOnline = useOnlineStatus();
 
@@ -126,35 +89,8 @@ export function PlayerSection() {
     activeSong?.status === "queued" || activeSong?.status === "splitting";
 
   const versionPollRef = useRef<number | null>(null);
-  const loadRequestRef = useRef(0);
-  const lastSelectedVersionsRef = useRef<LastSelectedVersionsBySong>(
-    readLastSelectedVersions(),
-  );
-  const isPlayingRef = useRef(isPlaying);
-  isPlayingRef.current = isPlaying;
-
-  const persistLastSelectedVersion = (
-    songId: string,
-    pitchSemitones: number,
-    tempoRatio: number,
-    isOriginal?: boolean,
-  ) => {
-    const entry: LastSelectedVersion = isOriginal
-      ? { pitch: 0, tempo: 1.0, isOriginal: true }
-      : { pitch: pitchSemitones, tempo: tempoRatio };
-    lastSelectedVersionsRef.current = {
-      ...lastSelectedVersionsRef.current,
-      [songId]: entry,
-    };
-    try {
-      window.localStorage.setItem(
-        LAST_SELECTED_VERSIONS_KEY,
-        JSON.stringify(lastSelectedVersionsRef.current),
-      );
-    } catch {
-      // ignore
-    }
-  };
+  const isOnlineRef = useRef(isOnline);
+  isOnlineRef.current = isOnline;
 
   const applyVersions = (versions: Version[]) => {
     // The server now returns status "processing" for versions currently being
@@ -184,154 +120,17 @@ export function PlayerSection() {
     else stopVersionPolling();
   };
 
-  const resolvePreferredVersion = (
-    songId: string,
-    versions: Version[],
-  ): LastSelectedVersion => {
-    const saved = lastSelectedVersionsRef.current[songId];
-    if (!saved) return { pitch: 0, tempo: 1.0, isOriginal: true };
-    if (saved.isOriginal) return { pitch: 0, tempo: 1.0, isOriginal: true };
-
-    const matched = versions.find(
+  const resolvePreferredTarget = (songId: string, versions: Version[]): Target => {
+    const saved = readPreference(songId);
+    if (!saved || saved.kind === "original") return { kind: "original" };
+    const matched = versions.some(
       (v) =>
         v.pitch_semitones === saved.pitch &&
         v.tempo_ratio === saved.tempo &&
         v.status !== "processing",
     );
-    if (!matched) return { pitch: 0, tempo: 1.0 };
-    return { pitch: matched.pitch_semitones, tempo: matched.tempo_ratio };
+    return matched ? saved : { kind: "version", pitch: 0, tempo: 1.0 };
   };
-
-  const beginLoadRequest = () => {
-    loadRequestRef.current += 1;
-    return loadRequestRef.current;
-  };
-
-  // -----------------------------------------------------------------------
-  // Stem loading
-  // -----------------------------------------------------------------------
-  const fetchAndDecodeStems = async (
-    pitchSemitones: number,
-    tempoRatio: number,
-  ) => {
-    if (!activeSong) return;
-    const requestId = loadRequestRef.current;
-    const ctx = eng.getOrCreateCtx();
-    eng.clearStemNodes();
-    eng.clearOriginalNode();
-    setIsOriginalActive(false);
-
-    const useProcessed = pitchSemitones !== 0 || tempoRatio !== 1;
-
-    // For modified versions decide the loading strategy upfront, before
-    // spawning per-stem fetches.
-    //
-    // • If all stems are already in the SW cache: skip the server-side
-    //   rubberband POST entirely and go straight to the cached GETs.
-    //   This makes previously-loaded modified versions available offline.
-    //
-    // • If stems are NOT cached and the device is offline: fail fast with
-    //   a user-friendly error instead of silently falling back to the
-    //   unmodified stem audio.
-    let skipProcessPost = false;
-    if (useProcessed) {
-      const processedUrls = activeSong.stems.map((stem) =>
-        api.processedStemUrl(activeSong.id, stem, pitchSemitones, tempoRatio),
-      );
-      const allCached = await audioCache.hasCached(processedUrls);
-
-      if (!allCached && !isOnline) {
-        throw new Error(
-          "This version is not available offline. Load it while connected to the internet first.",
-        );
-      }
-
-      skipProcessPost = allCached;
-    }
-
-    const results = await Promise.all(
-      activeSong.stems.map(async (stem) => {
-        let url: string;
-        if (useProcessed) {
-          if (skipProcessPost) {
-            // All stems confirmed cached — skip the POST trigger entirely.
-            url = api.processedStemUrl(activeSong.id, stem, pitchSemitones, tempoRatio);
-          } else {
-            await api.processStem(activeSong.id, stem, {
-              pitch_semitones: pitchSemitones,
-              tempo_ratio: tempoRatio,
-            });
-            url = api.processedStemUrl(activeSong.id, stem, pitchSemitones, tempoRatio);
-          }
-        } else {
-          url = api.stemUrl(activeSong.id, stem);
-        }
-        const encoded = await audioCache.fetchWithCache(url);
-        // decodeAudioData may consume/mutate input buffers in some engines;
-        // fetchWithCache always returns a fresh buffer not held by any cache layer.
-        const audio = await ctx.decodeAudioData(encoded);
-        return { stem, audio };
-      }),
-    );
-
-    if (requestId !== loadRequestRef.current) return;
-
-    const stemVolumes = usePlayerStore.getState().stemVolumes;
-    const stemMuted = usePlayerStore.getState().stemMuted;
-    const stemEq = usePlayerStore.getState().stemEq;
-
-    for (const { stem, audio } of results) {
-      const vol = stemMuted[stem] ? 0 : (stemVolumes[stem] ?? 1);
-      eng.wireStemNode(stem as StemName, audio, vol, stemEq[stem] ?? globalEq);
-    }
-
-    const dur = eng.getDuration() * tempoRatio;
-    setDuration(dur);
-  };
-
-  // -----------------------------------------------------------------------
-  // Original audio loading
-  // -----------------------------------------------------------------------
-  const fetchAndDecodeOriginal = async () => {
-    if (!activeSong) return;
-    const requestId = loadRequestRef.current;
-    const ctx = eng.getOrCreateCtx();
-    const url = api.originalAudioUrl(activeSong.id);
-    const encoded = await audioCache.fetchWithCache(url);
-    if (requestId !== loadRequestRef.current) return;
-    const audioBuffer = await ctx.decodeAudioData(encoded);
-    if (requestId !== loadRequestRef.current) return;
-    eng.clearOriginalNode();
-    eng.wireOriginalNode(audioBuffer);
-    const dur = eng.getDuration();
-    setDuration(dur);
-  };
-
-  const handleSelectOriginal = async () => {
-    if (!activeSong) return;
-    const wasPlaying = isPlayingRef.current;
-    const savedOffset = getCurrentPos();
-    const requestId = beginLoadRequest();
-    stopAll();
-    eng.clearStemNodes();
-    setIsOriginalActive(true);
-    setActiveVersion(0, 1.0);
-    persistLastSelectedVersion(activeSong.id, 0, 1.0, true);
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      await fetchAndDecodeOriginal();
-      if (requestId === loadRequestRef.current && wasPlaying) playAll(savedOffset);
-    } catch (e) {
-      console.error("Load original failed:", e);
-      if (requestId === loadRequestRef.current) {
-        setLoadError((e as Error).message ?? "Failed to load original audio.");
-      }
-    } finally {
-      if (requestId === loadRequestRef.current) setIsLoading(false);
-    }
-  };
-
 
   const isStillActive = (songId: string) =>
     usePlayerStore.getState().activeSong?.id === songId;
@@ -346,6 +145,9 @@ export function PlayerSection() {
       // ignore
     }
   };
+
+  const fetchVersionsRef = useRef(fetchVersions);
+  fetchVersionsRef.current = fetchVersions;
 
   const startVersionPolling = () => {
     if (versionPollRef.current) return;
@@ -433,6 +235,24 @@ export function PlayerSection() {
     setIsPlaying(false);
   };
 
+  const [loader] = useState(() =>
+    createVersionLoader({
+      transport: {
+        isPlaying: () => usePlayerStore.getState().isPlaying,
+        pause: () => {
+          if (usePlayerStore.getState().isPlaying) pauseAll();
+        },
+        resume: () => playAll(usePlayerStore.getState().startOffset),
+      },
+      isOnline: () => isOnlineRef.current,
+      onSettled: () => void fetchVersionsRef.current(),
+    }),
+  );
+
+  const load = (target: Target) => {
+    if (activeSong) void loader.load(activeSong, target);
+  };
+
   const stopAll = () => {
     eng.stopSources();
     eng.stopSeekTimer();
@@ -442,10 +262,14 @@ export function PlayerSection() {
 
   const handlePlayPause = () => {
     if (isPlaying) pauseAll();
-    else playAll(startOffset);
+    // Playing during a load keeps the audio that is there.
+    else if (loader.interrupt()) playAll(startOffset);
   };
 
-  const handleStop = () => stopAll();
+  const handleStop = () => {
+    loader.stayPaused();
+    stopAll();
+  };
 
   const handleSeek = (val: number) => {
     setStartOffset(val);
@@ -647,94 +471,15 @@ export function PlayerSection() {
   // Global controls (pitch/tempo)
   // -----------------------------------------------------------------------
   const handleApply = async () => {
-    if (!activeSong) return;
     // No stems to load yet: only request the version and keep the original.
     if (splitPending) return handlePrecalculate();
-    const pitchSemitones = pitch;
-    const tempoRatio = tempo / 100;
-    const wasPlaying = isPlaying;
-    const savedOffset = getCurrentPos();
-    const requestId = beginLoadRequest();
-    stopAll();
-    setIsLoading(true);
-    setLoadError(null);
-
-    // Optimistically add a "processing" bubble so the version is visible in the
-    // UI immediately, matching the behaviour of the Precalculate button.
-    const currentVersions = usePlayerStore.getState().versions;
-    if (
-      !currentVersions.some(
-        (v) => v.pitch_semitones === pitchSemitones && v.tempo_ratio === tempoRatio,
-      )
-    ) {
-      setVersions([
-        ...currentVersions,
-        {
-          pitch_semitones: pitchSemitones,
-          tempo_ratio: tempoRatio,
-          is_default: false,
-          status: "processing",
-        },
-      ]);
-    }
-
-    // Register the version with the backend so it is tracked in _in_progress.
-    // This ensures list_versions returns a "processing" entry when the user
-    // navigates away and back — allowing polling to restart automatically.
-    // Non-fatal: a network failure here must not abort the audio load.
-    try {
-      await api.createVersion(activeSong.id, {
-        pitch_semitones: pitchSemitones,
-        tempo_ratio: tempoRatio,
-      });
-    } catch {
-      // intentionally swallowed
-    }
-
-    try {
-      await fetchAndDecodeStems(pitchSemitones, tempoRatio);
-      if (requestId !== loadRequestRef.current) return;
-      setActiveVersion(pitchSemitones, tempoRatio);
-      persistLastSelectedVersion(activeSong.id, pitchSemitones, tempoRatio);
-      if (requestId === loadRequestRef.current && wasPlaying) playAll(savedOffset);
-    } catch (e) {
-      console.error("Apply failed:", e);
-      if (requestId === loadRequestRef.current) {
-        setLoadError((e as Error).message ?? "Failed to load stems.");
-      }
-    } finally {
-      if (requestId === loadRequestRef.current) {
-        await fetchVersions();
-        setIsLoading(false);
-      }
-    }
+    load({ kind: "version", pitch, tempo: tempo / 100 });
   };
 
   const handleReset = async () => {
     setPitch(0);
     setTempo(100);
-    if (!activeSong || splitPending) return;
-    const wasPlaying = isPlaying;
-    const savedOffset = getCurrentPos();
-    const requestId = beginLoadRequest();
-    stopAll();
-    setActiveVersion(0, 1.0);
-    persistLastSelectedVersion(activeSong.id, 0, 1.0);
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      await fetchAndDecodeStems(0, 1);
-      if (requestId !== loadRequestRef.current) return;
-      await fetchVersions();
-      if (requestId === loadRequestRef.current && wasPlaying) playAll(savedOffset);
-    } catch (e) {
-      console.error("Reset failed:", e);
-      if (requestId === loadRequestRef.current) {
-        setLoadError((e as Error).message ?? "Failed to load stems.");
-      }
-    } finally {
-      if (requestId === loadRequestRef.current) setIsLoading(false);
-    }
+    if (!splitPending) load({ kind: "version", pitch: 0, tempo: 1.0 });
   };
 
   const handlePrecalculate = async () => {
@@ -776,37 +521,6 @@ export function PlayerSection() {
     }
   };
 
-  const handleSelectVersion = async (vPitch: number, vTempo: number) => {
-    const s = usePlayerStore.getState();
-    if (
-      !s.isOriginalActive &&
-      activeVersion.pitch === vPitch &&
-      activeVersion.tempo === vTempo
-    )
-      return;
-    const wasPlaying = isPlaying;
-    const savedOffset = getCurrentPos();
-    const requestId = beginLoadRequest();
-    stopAll();
-    setPitch(vPitch);
-    setTempo(Math.round(vTempo * 100));
-    setActiveVersion(vPitch, vTempo);
-    if (activeSong) persistLastSelectedVersion(activeSong.id, vPitch, vTempo);
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      await fetchAndDecodeStems(vPitch, vTempo);
-      if (requestId === loadRequestRef.current && wasPlaying) playAll(savedOffset);
-    } catch (e) {
-      console.error("Select version failed:", e);
-      if (requestId === loadRequestRef.current) {
-        setLoadError((e as Error).message ?? "Failed to load stems.");
-      }
-    } finally {
-      if (requestId === loadRequestRef.current) setIsLoading(false);
-    }
-  };
-
   // -----------------------------------------------------------------------
   // Load song (called from App when a song is selected from the list)
   // -----------------------------------------------------------------------
@@ -816,14 +530,12 @@ export function PlayerSection() {
     if (!activeSong) {
       if (prevSongId.current === null) return;
       prevSongId.current = null;
-      beginLoadRequest();
+      loader.reset();
       stopVersionPolling();
       stopAll();
       eng.clearStemNodes();
       eng.clearOriginalNode();
       setVersions([]);
-      setIsLoading(false);
-      setLoadError(null);
       return;
     }
     if (prevSongId.current === activeSong.id) return;
@@ -831,9 +543,16 @@ export function PlayerSection() {
 
     stopVersionPolling();
     stopAll();
+    const token = loader.reset();
+    eng.clearStemNodes();
+    eng.clearOriginalNode();
+    usePlayerStore.setState({
+      activeVersion: { pitch: 0, tempo: 1.0 },
+      isOriginalActive: false,
+      isLoading: true,
+    });
     setPitch(0);
     setTempo(100);
-    setActiveVersion(0, 1.0);
     setLoopEnabled(false);
     setLoopStart(null);
     setLoopEnd(null);
@@ -841,53 +560,18 @@ export function PlayerSection() {
     initStemControls(activeSong.stems);
     setVersions([]);
 
-    const requestId = beginLoadRequest();
-    setIsLoading(true);
     void (async () => {
-      let preferred: LastSelectedVersion = { pitch: 0, tempo: 1.0, isOriginal: true };
+      let preferred: Target = { kind: "original" };
       try {
         const versionsData = await api.getVersions(activeSong.id);
-        if (requestId !== loadRequestRef.current) return;
+        if (!loader.isCurrent(token)) return;
         applyVersions(versionsData.versions);
-        preferred = resolvePreferredVersion(activeSong.id, versionsData.versions);
+        preferred = resolvePreferredTarget(activeSong.id, versionsData.versions);
       } catch {
-        if (requestId !== loadRequestRef.current) return;
+        if (!loader.isCurrent(token)) return;
         stopVersionPolling();
       }
-
-      if (requestId !== loadRequestRef.current) return;
-
-      if (preferred.isOriginal) {
-        setIsOriginalActive(true);
-        persistLastSelectedVersion(activeSong.id, 0, 1.0, true);
-        try {
-          await fetchAndDecodeOriginal();
-        } catch (e) {
-          console.error("Initial original load failed:", e);
-          if (requestId === loadRequestRef.current) {
-            setLoadError((e as Error).message ?? "Failed to load original audio.");
-          }
-        } finally {
-          if (requestId === loadRequestRef.current) setIsLoading(false);
-        }
-      } else {
-        const targetPitch = preferred.pitch;
-        const targetTempo = preferred.tempo;
-        setPitch(targetPitch);
-        setTempo(Math.round(targetTempo * 100));
-        setActiveVersion(targetPitch, targetTempo);
-        persistLastSelectedVersion(activeSong.id, targetPitch, targetTempo);
-        try {
-          await fetchAndDecodeStems(targetPitch, targetTempo);
-        } catch (e) {
-          console.error("Initial stem load failed:", e);
-          if (requestId === loadRequestRef.current) {
-            setLoadError((e as Error).message ?? "Failed to load stems.");
-          }
-        } finally {
-          if (requestId === loadRequestRef.current) setIsLoading(false);
-        }
-      }
+      await loader.load(activeSong, preferred);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSong?.id]);
@@ -978,7 +662,10 @@ export function PlayerSection() {
         </p>
       )}
 
-      <VersionsPicker onSelectVersion={handleSelectVersion} onSelectOriginal={handleSelectOriginal} />
+      <VersionsPicker
+        onSelectVersion={(p, t) => load({ kind: "version", pitch: p, tempo: t })}
+        onSelectOriginal={() => load({ kind: "original" })}
+      />
 
       {!isOriginalActive && (
       <div className="stems-section">

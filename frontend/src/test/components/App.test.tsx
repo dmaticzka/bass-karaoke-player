@@ -52,6 +52,8 @@ vi.mock("../../audio/engine", () => ({
   })),
   clearStemNodes: vi.fn(),
   wireStemNode: vi.fn(),
+  wireOriginalNode: vi.fn(),
+  clearOriginalNode: vi.fn(),
   getDuration: vi.fn(() => 100),
   playAll: vi.fn(),
   stopSources: vi.fn(),

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { Target } from "../audio/versionLoader";
 import type { AppTab, EqBand, ServerConfig, Song, Version, LoopHistoryItem } from "../types";
 import { DEFAULT_EQ_BANDS } from "../types";
 
@@ -46,6 +47,9 @@ interface PlayerState {
   songSortOrder: SongSortOrder;
   // Original audio mode
   isOriginalActive: boolean;
+  // What is being loaded into the player, and why the last attempt failed
+  pendingTarget: Target | null;
+  loadError: string | null;
 }
 
 interface PlayerActions {
@@ -125,6 +129,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set) => ({
   uploadStatus: "",
   songSortOrder: "last-used",
   isOriginalActive: false,
+  pendingTarget: null,
+  loadError: null,
 
   setSongs: (songs) => set({ songs }),
   updateSong: (song) =>
