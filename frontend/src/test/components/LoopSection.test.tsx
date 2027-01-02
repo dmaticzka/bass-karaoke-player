@@ -213,6 +213,13 @@ describe("LoopSection", () => {
       expect(screen.getByRole("button", { name: "Restore interval 1: Chorus" })).toBeInTheDocument();
     });
 
+    it("places the name after the time range", () => {
+      usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50, name: "Chorus" }] });
+      render(<LoopSection {...defaultProps} />);
+      const range = document.querySelector("#loop-history-item-0 .loop-history-restore")!;
+      expect(range.nextElementSibling).toHaveTextContent("Chorus");
+    });
+
     it("saves the trimmed name on Enter without restoring the interval", () => {
       const onRenameHistoryItem = vi.fn();
       const onRestoreHistoryItem = vi.fn();

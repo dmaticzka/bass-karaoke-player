@@ -350,6 +350,16 @@ export function LoopSection({
               aria-label={`Restore interval ${i + 1}${item.name ? `: ${item.name}` : ""}`}
             >
               <span className="loop-history-label">#{i + 1}</span>
+              <button
+                className="loop-history-restore"
+                aria-hidden="true"
+                tabIndex={-1}
+                onClick={(e) => { e.stopPropagation(); onRestoreHistoryItem(i); }}
+              >
+                {item.a !== null ? fmtTime(item.a) : "—"}
+                {" \u2013 "}
+                {item.b !== null ? fmtTime(item.b) : "—"}
+              </button>
               {editingItem === item ? (
                 <LoopNameInput
                   label={`Name for interval ${i + 1}`}
@@ -363,16 +373,6 @@ export function LoopSection({
               ) : (
                 item.name && <span className="loop-history-name">{item.name}</span>
               )}
-              <button
-                className="loop-history-restore"
-                aria-hidden="true"
-                tabIndex={-1}
-                onClick={(e) => { e.stopPropagation(); onRestoreHistoryItem(i); }}
-              >
-                {item.a !== null ? fmtTime(item.a) : "—"}
-                {" \u2013 "}
-                {item.b !== null ? fmtTime(item.b) : "—"}
-              </button>
               <button
                 className="loop-history-rename"
                 aria-label={`Rename interval ${i + 1}`}

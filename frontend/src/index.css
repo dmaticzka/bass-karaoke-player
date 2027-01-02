@@ -641,7 +641,8 @@ a:hover { text-decoration: underline; }
   color: var(--color-text);
 }
 .loop-history-restore {
-  flex: 1;
+  flex: none;
+  min-width: 7.5rem;
   font-variant-numeric: tabular-nums;
   background: none;
   border: none;
@@ -661,9 +662,6 @@ a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text);
-}
-.loop-history-name ~ .loop-history-restore {
-  flex: none;
 }
 .loop-history-name-input {
   font: inherit;
@@ -685,6 +683,9 @@ a:hover { text-decoration: underline; }
   padding: 0 0.2rem;
   border-radius: 3px;
   transition: color 0.15s, background 0.15s;
+}
+.loop-history-rename {
+  margin-left: auto;
 }
 .loop-history-rename:hover,
 .loop-history-remove:hover {
