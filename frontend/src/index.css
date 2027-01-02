@@ -642,7 +642,8 @@ a:hover { text-decoration: underline; }
 }
 .loop-history-restore {
   flex: none;
-  min-width: 7.5rem;
+  /* with the row gap, matches the visible space after "Now" */
+  margin-right: 1rem;
   font-variant-numeric: tabular-nums;
   background: none;
   border: none;
