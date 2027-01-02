@@ -35,6 +35,7 @@ const defaultProps = {
   onRestoreHistoryItem: vi.fn(),
   onRemoveHistoryItem: vi.fn(),
   onClearLoopHistory: vi.fn(),
+  onRenameHistoryItem: vi.fn(),
 };
 
 describe("LoopSection", () => {
@@ -194,6 +195,89 @@ describe("LoopSection", () => {
         "aria-label",
         "Expand AB loop",
       );
+    });
+  });
+
+  describe("named loop intervals", () => {
+    const startRename = (props: Partial<typeof defaultProps> = {}) => {
+      usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50 }] });
+      render(<LoopSection {...defaultProps} {...props} />);
+      fireEvent.click(screen.getByRole("button", { name: "Rename interval 1" }));
+      return screen.getByRole("textbox", { name: "Name for interval 1" });
+    };
+
+    it("shows the name of a named interval", () => {
+      usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50, name: "Chorus" }] });
+      render(<LoopSection {...defaultProps} />);
+      expect(screen.getByText("Chorus")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Restore interval 1: Chorus" })).toBeInTheDocument();
+    });
+
+    it("places the name after the time range", () => {
+      usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50, name: "Chorus" }] });
+      render(<LoopSection {...defaultProps} />);
+      const range = document.querySelector("#loop-history-item-0 .loop-history-restore")!;
+      expect(range.nextElementSibling).toHaveTextContent("Chorus");
+    });
+
+    it("saves the trimmed name on Enter without restoring the interval", () => {
+      const onRenameHistoryItem = vi.fn();
+      const onRestoreHistoryItem = vi.fn();
+      const input = startRename({ onRenameHistoryItem, onRestoreHistoryItem });
+      fireEvent.click(input);
+      fireEvent.keyDown(input, { key: " " });
+      fireEvent.change(input, { target: { value: "  Bridge riff " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(onRenameHistoryItem).toHaveBeenCalledExactlyOnceWith(0, "Bridge riff");
+      expect(onRestoreHistoryItem).not.toHaveBeenCalled();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    });
+
+    it("saves the name when the input loses focus", () => {
+      const onRenameHistoryItem = vi.fn();
+      const input = startRename({ onRenameHistoryItem });
+      fireEvent.change(input, { target: { value: "Solo" } });
+      fireEvent.blur(input);
+      expect(onRenameHistoryItem).toHaveBeenCalledExactlyOnceWith(0, "Solo");
+    });
+
+    it("discards the edit on Escape", () => {
+      const onRenameHistoryItem = vi.fn();
+      const input = startRename({ onRenameHistoryItem });
+      fireEvent.change(input, { target: { value: "Solo" } });
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(onRenameHistoryItem).not.toHaveBeenCalled();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    });
+
+    it.each(["Enter", "Escape"])("returns focus to the rename button after %s", (key) => {
+      const input = startRename();
+      fireEvent.keyDown(input, { key });
+      expect(screen.getByRole("button", { name: "Rename interval 1" })).toHaveFocus();
+    });
+
+    it("does not restore when a click that started during editing lands on the row", () => {
+      const onRestoreHistoryItem = vi.fn();
+      const input = startRename({ onRestoreHistoryItem });
+      const row = screen.getByRole("button", { name: "Restore interval 1" });
+      fireEvent.mouseDown(input);
+      fireEvent.click(row);
+      fireEvent.mouseDown(row);
+      fireEvent.blur(input);
+      fireEvent.click(row);
+      expect(onRestoreHistoryItem).not.toHaveBeenCalled();
+
+      fireEvent.mouseDown(row);
+      fireEvent.click(row);
+      expect(onRestoreHistoryItem).toHaveBeenCalledExactlyOnceWith(0);
+    });
+
+    it("does not restore the interval when Enter is pressed on the rename button", () => {
+      const onRestoreHistoryItem = vi.fn();
+      usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50 }] });
+      render(<LoopSection {...defaultProps} onRestoreHistoryItem={onRestoreHistoryItem} />);
+      fireEvent.keyDown(screen.getByRole("button", { name: "Rename interval 1" }), { key: "Enter" });
+      expect(onRestoreHistoryItem).not.toHaveBeenCalled();
     });
   });
 });

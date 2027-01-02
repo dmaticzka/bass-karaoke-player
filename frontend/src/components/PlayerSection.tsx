@@ -10,7 +10,7 @@ import { StemsStack } from "./StemsStack";
 import { PlaybackBar } from "./PlaybackBar";
 import { LoopSection } from "./LoopSection";
 import { VersionsPicker } from "./VersionsPicker";
-import type { StemName, Version } from "../types";
+import type { LoopHistoryItem, StemName, Version } from "../types";
 import { getSongArtist, getSongTitle } from "../utils/songDisplay";
 
 const POLL_MS = 2000;
@@ -19,7 +19,6 @@ const LOOP_HISTORY_KEY_PREFIX = "bass-karaoke-player:loop-history";
 
 type LastSelectedVersion = { pitch: number; tempo: number; isOriginal?: boolean };
 type LastSelectedVersionsBySong = Record<string, LastSelectedVersion>;
-type LoopHistoryItem = { a: number | null; b: number | null };
 
 const readLastSelectedVersions = (): LastSelectedVersionsBySong => {
   try {
@@ -54,13 +53,15 @@ const readLoopHistory = (songId: string): LoopHistoryItem[] => {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is LoopHistoryItem =>
-        item !== null &&
-        typeof item === "object" &&
-        (item.a === null || typeof item.a === "number") &&
-        (item.b === null || typeof item.b === "number"),
-    );
+    return parsed
+      .filter(
+        (item): item is LoopHistoryItem =>
+          item !== null &&
+          typeof item === "object" &&
+          (item.a === null || typeof item.a === "number") &&
+          (item.b === null || typeof item.b === "number"),
+      )
+      .map(({ a, b, name }) => ({ a, b, ...(typeof name === "string" && name && { name }) }));
   } catch {
     return [];
   }
@@ -105,6 +106,7 @@ export function PlayerSection() {
   const setLoopEnd = usePlayerStore((s) => s.setLoopEnd);
   const pushLoopHistoryItem = usePlayerStore((s) => s.pushLoopHistoryItem);
   const removeLoopHistoryItem = usePlayerStore((s) => s.removeLoopHistoryItem);
+  const renameLoopHistoryItem = usePlayerStore((s) => s.renameLoopHistoryItem);
   const clearLoopHistory = usePlayerStore((s) => s.clearLoopHistory);
   const setLoopHistory = usePlayerStore((s) => s.setLoopHistory);
   const activeVersion = usePlayerStore((s) => s.activeVersion);
@@ -617,6 +619,11 @@ export function PlayerSection() {
     if (activeSong) persistLoopHistory(activeSong.id, usePlayerStore.getState().loopHistory);
   };
 
+  const handleRenameHistoryItem = (index: number, name: string) => {
+    renameLoopHistoryItem(index, name);
+    if (activeSong) persistLoopHistory(activeSong.id, usePlayerStore.getState().loopHistory);
+  };
+
   const handleClearLoopHistory = () => {
     clearLoopHistory();
     if (activeSong) persistLoopHistory(activeSong.id, []);
@@ -959,6 +966,7 @@ export function PlayerSection() {
         onRestoreHistoryItem={handleRestoreHistoryItem}
         onRemoveHistoryItem={handleRemoveHistoryItem}
         onClearLoopHistory={handleClearLoopHistory}
+        onRenameHistoryItem={handleRenameHistoryItem}
       />
     </section>
   );
