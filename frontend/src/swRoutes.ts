@@ -20,3 +20,11 @@ export function isStemsCacheRoute(pathname: string): boolean {
     (pathname.includes("/stems/") || pathname.endsWith("/original-audio"))
   );
 }
+
+/**
+ * Returns true for song metadata and version lists. These change while the
+ * server works and after deletes, so a cached copy is only an offline fallback.
+ */
+export function isSongDataRoute(pathname: string): boolean {
+  return pathname.startsWith("/api/songs/") && !isStemsCacheRoute(pathname);
+}

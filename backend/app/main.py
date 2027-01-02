@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import logging
 import os
 import shutil
@@ -33,8 +32,16 @@ from backend.app.models import (
     VersionListResponse,
     VersionStatus,
 )
+from backend.app.rendering import VersionDeletedError, VersionRenderer
 from backend.app.storage import SongStorage
-from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    FastAPI,
+    HTTPException,
+    Query,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -80,38 +87,41 @@ MAX_PROCESS_WORKERS = int(os.getenv("MAX_PROCESS_WORKERS", "4"))
 
 storage: SongStorage
 splitter: StemSplitter
-processor: RubberbandProcessor
 # Semaphore that limits the number of concurrent stem-splitting jobs.
 # Initialised here with the module-level default so that test fixtures that
 # bypass the lifespan still get a working semaphore.  The lifespan recreates
 # it to pick up any runtime value of MAX_SPLIT_WORKERS.
 split_semaphore: asyncio.Semaphore = asyncio.Semaphore(MAX_SPLIT_WORKERS)
-# Thread-pool executor for rubberband processing.  Limits the total number of
-# concurrent rubberband processes across all songs.  Initialised at module
-# level so tests that bypass the lifespan still get a working executor.
-process_executor: concurrent.futures.ThreadPoolExecutor = (
-    concurrent.futures.ThreadPoolExecutor(max_workers=MAX_PROCESS_WORKERS)
-)
-# Set of (song_id, pitch_semitones, tempo_ratio) tuples for versions that are
-# currently being processed by _process_version_task.  Individual set
-# operations (add, discard, membership test) are GIL-atomic so no explicit
-# lock is required.  Callers that iterate the set must take a frozenset()
-# snapshot first to avoid RuntimeError if a background thread mutates it
-# concurrently.
-_in_progress: set[tuple[str, float, float]] = set()
+renderer: VersionRenderer
+
+
+def _fail_interrupted_splits() -> None:
+    """Split jobs do not survive a restart, so mark unfinished ones as failed."""
+    for song in storage.list_songs():
+        if song.status in (SongStatus.QUEUED, SongStatus.SPLITTING):
+            storage.update_status(
+                song.id,
+                SongStatus.ERROR,
+                error_message="Interrupted by a server restart",
+            )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    global storage, splitter, processor, split_semaphore, process_executor  # noqa: PLW0603
+    global storage, splitter, split_semaphore, renderer  # noqa: PLW0603
     storage = SongStorage(DATA_DIR)
     splitter = StemSplitter()
-    processor = RubberbandProcessor()
     split_semaphore = asyncio.Semaphore(MAX_SPLIT_WORKERS)
-    process_executor = concurrent.futures.ThreadPoolExecutor(
-        max_workers=MAX_PROCESS_WORKERS
+    renderer = VersionRenderer(
+        storage,
+        RubberbandProcessor(),
+        max_workers=MAX_PROCESS_WORKERS,
+        max_versions=MAX_VERSIONS_GLOBAL,
     )
+    _fail_interrupted_splits()
+    renderer.remove_leftovers()
     yield
+    renderer.close()
 
 
 # ---------------------------------------------------------------------------
@@ -296,31 +306,25 @@ def _split_song_task(song_id: str) -> None:
     input_path = audio_files[0]
     stems_out_dir = storage.stems_output_dir(song_id)
 
+    available: list[StemName] = []
     try:
         stem_map = splitter.split(input_path, stems_out_dir)
-    except AudioProcessorError:
+        # Copy stems to expected locations in storage
+        for stem, src_path in stem_map.items():
+            dest = storage.stem_path(song_id, stem)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if src_path != dest:
+                shutil.copy2(src_path, dest)
+            available.append(stem)
+    except Exception:
         logger.exception("Stem splitting failed for %s", song_id)
         storage.update_status(
             song_id, SongStatus.ERROR, error_message="Stem splitting failed"
         )
         return
 
-    # Copy stems to expected locations in storage
-    available: list[StemName] = []
-    for stem, src_path in stem_map.items():
-        dest = storage.stem_path(song_id, stem)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if src_path != dest:
-            shutil.copy2(src_path, dest)
-        available.append(stem)
-
     storage.update_status(song_id, SongStatus.READY, stems=available)
     logger.info("Stem splitting complete for %s", song_id)
-    # Pre-cache the default (unmodified) version immediately after splitting.
-    try:
-        _process_version_task(song_id, 0.0, 1.0)
-    except Exception:
-        logger.exception("Failed to pre-cache default version for %s", song_id)
 
 
 async def _enqueue_split_task(song_id: str) -> None:
@@ -336,82 +340,10 @@ async def _enqueue_split_task(song_id: str) -> None:
         logger.info("Stem splitting queued for %s (all worker slots busy)", song_id)
     async with split_semaphore:
         storage.update_status(song_id, SongStatus.SPLITTING)
-        await asyncio.to_thread(_split_song_task, song_id)
-
-
-def _process_version_task(song_id: str, pitch: float, tempo: float) -> None:
-    """Background task: rubberband-process all stems for the given pitch/tempo pair.
-
-    Stems are processed in parallel using the global *process_executor* thread
-    pool, which is bounded by MAX_PROCESS_WORKERS.  This limits the total number
-    of concurrent rubberband invocations across all songs and acts as a queue
-    when demand exceeds the pool capacity.
-
-    The caller is responsible for adding (song_id, pitch, tempo) to _in_progress
-    before scheduling this task.  This function only removes the entry in its
-    finally block so that list_versions always reflects the in-progress state
-    from the moment the task is scheduled, not from the moment the thread starts.
-    """
-    try:
-        song = storage.load_song(song_id)
-        if song is None:
-            logger.error("process_version_task: song %s not found", song_id)
-            return
-
-        def _process_single_stem(stem_name: StemName) -> None:
-            input_path = storage.stem_path(song_id, stem_name)
-            if not input_path.exists():
-                raise AudioProcessorError(
-                    f"Stem file missing for {song_id}/{stem_name}"
-                )
-            output_path = storage.processed_path(song_id, stem_name, pitch, tempo)
-            if not output_path.exists():
-                # Write to a temporary path first, then rename atomically.  This
-                # prevents list_versions / version_status from seeing the file as
-                # present (and potentially READY) while rubberband is still writing
-                # it, which would cause the UI to prematurely drop the pending
-                # indicator on the version bubble.
-                tmp_path = output_path.with_suffix(".tmp")
-                try:
-                    processor.process(
-                        input_path,
-                        tmp_path,
-                        pitch_semitones=pitch,
-                        tempo_ratio=tempo,
-                    )
-                    tmp_path.rename(output_path)
-                except Exception:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
-
-        futures: dict[concurrent.futures.Future[None], StemName] = {
-            process_executor.submit(_process_single_stem, stem): stem
-            for stem in (StemName(s) for s in song.stems)
-        }
-
-        failed = False
-        for future in concurrent.futures.as_completed(futures):
-            stem_name = futures[future]
-            try:
-                future.result()
-            except AudioProcessorError:
-                logger.exception(
-                    "process_version_task: processing failed for %s/%s",
-                    song_id,
-                    stem_name,
-                )
-                failed = True
-
-        if failed:
-            return
-
-        storage.touch_version(song_id, pitch, tempo)
-        storage.evict_global_lru(MAX_VERSIONS_GLOBAL)
-        logger.info(
-            "Version (pitch=%s, tempo=%s) ready for song %s", pitch, tempo, song_id
-        )
-    finally:
-        _in_progress.discard((song_id, pitch, tempo))
+        try:
+            await asyncio.to_thread(_split_song_task, song_id)
+        finally:
+            renderer.split_finished(song_id)
 
 
 # ---------------------------------------------------------------------------
@@ -492,7 +424,7 @@ def _song_router() -> APIRouter:
     )
     async def delete_song(song_id: str) -> None:
         """Delete a song and all its associated files."""
-        if not storage.delete_song(song_id):
+        if not renderer.delete_song(song_id):
             raise HTTPException(status_code=404, detail="Song not found.")
 
     @router.post(
@@ -589,25 +521,9 @@ def _song_router() -> APIRouter:
         if not input_path.exists():
             raise HTTPException(status_code=404, detail="Stem file missing on disk.")
 
-        output_path = storage.processed_path(
+        output_path = await _rendered_stem(
             song_id, stem, params.pitch_semitones, params.tempo_ratio
         )
-
-        if not output_path.exists():
-            try:
-                processor.process(
-                    input_path,
-                    output_path,
-                    pitch_semitones=params.pitch_semitones,
-                    tempo_ratio=params.tempo_ratio,
-                )
-            except AudioProcessorError as exc:
-                logger.exception(
-                    "Audio processing failed for song %s stem %s", song_id, stem_name
-                )
-                raise HTTPException(
-                    status_code=500, detail="Audio processing failed"
-                ) from exc
 
         return ProcessResponse(
             song_id=song_id,
@@ -627,8 +543,8 @@ def _song_router() -> APIRouter:
     async def get_processed_stem(
         song_id: str,
         stem_name: str,
-        pitch: float = 0.0,
-        tempo: float = 1.0,
+        pitch: float = Query(default=0.0, ge=-12.0, le=12.0),
+        tempo: float = Query(default=1.0, ge=0.25, le=4.0),
     ) -> FileResponse:
         """Stream a rubberband-processed stem.
 
@@ -646,21 +562,7 @@ def _song_router() -> APIRouter:
         if not input_path.exists():
             raise HTTPException(status_code=404, detail="Stem file missing on disk.")
 
-        output_path = storage.processed_path(song_id, stem, pitch, tempo)
-        if not output_path.exists():
-            try:
-                processor.process(
-                    input_path, output_path, pitch_semitones=pitch, tempo_ratio=tempo
-                )
-            except AudioProcessorError as exc:
-                logger.exception(
-                    "Audio processing failed for song %s stem %s", song_id, stem_name
-                )
-                raise HTTPException(
-                    status_code=500, detail="Audio processing failed"
-                ) from exc
-
-        storage.touch_version(song_id, pitch, tempo)
+        output_path = await _rendered_stem(song_id, stem, pitch, tempo)
         return FileResponse(
             output_path,
             media_type="audio/mpeg",
@@ -681,17 +583,11 @@ def _song_router() -> APIRouter:
         The default version (pitch=0, tempo=1.0) is always included first and
         represents the unmodified stems produced by demucs.
 
-        Non-default versions come from two sources:
-        - versions.json (written by touch_version() after all stems are fully
-          processed): these are returned with their real status (ready/partial).
-        - _in_progress (in-memory set maintained by _process_version_task):
-          versions currently being processed are returned with status "processing".
-          This allows the frontend to restart polling after navigation without
-          relying on client-side optimistic state.
+        Other versions follow if they are saved (all stems rendered) or being
+        rendered.
         """
         _require_ready_song(song_id)
-        pairs = storage.list_versions(song_id)
-        versions: list[Version] = [
+        versions = [
             Version(
                 pitch_semitones=0.0,
                 tempo_ratio=1.0,
@@ -699,35 +595,10 @@ def _song_router() -> APIRouter:
                 status=VersionStatus.READY,
             )
         ]
-        # Track which (pitch, tempo) pairs are already covered by versions.json
-        # so that a stale _in_progress entry never creates a duplicate entry.
-        committed_pairs: set[tuple[float, float]] = set()
-        for pitch, tempo in pairs:
-            if pitch == 0.0 and tempo == 1.0:
-                continue
-            vstatus = storage.version_status(song_id, pitch, tempo)
-            versions.append(
-                Version(
-                    pitch_semitones=pitch,
-                    tempo_ratio=tempo,
-                    is_default=False,
-                    status=vstatus,
-                )
-            )
-            committed_pairs.add((pitch, tempo))
-        # Append any versions currently being processed that are not yet committed.
-        # frozenset() snapshot prevents RuntimeError if a background thread mutates
-        # _in_progress while we iterate.
-        for sid, pitch, tempo in frozenset(_in_progress):
-            if sid == song_id and (pitch, tempo) not in committed_pairs:
-                versions.append(
-                    Version(
-                        pitch_semitones=pitch,
-                        tempo_ratio=tempo,
-                        is_default=False,
-                        status=VersionStatus.PROCESSING,
-                    )
-                )
+        versions += [
+            Version(pitch_semitones=pitch, tempo_ratio=tempo, status=status)
+            for pitch, tempo, status in renderer.versions(song_id)
+        ]
         return VersionListResponse(versions=versions)
 
     @router.post(
@@ -741,46 +612,31 @@ def _song_router() -> APIRouter:
     async def create_version(
         song_id: str,
         params: BulkProcessRequest,
-        background_tasks: BackgroundTasks,
     ) -> BulkProcessResponse:
         """Pre-cache all stems for the given pitch/tempo pair in the background.
+
+        While the song is still being split, the request is remembered and
+        rendered afterwards.
 
         Idempotent: returns status "ready" immediately if all stems already exist.
         If only some stems are cached (partial), reprocesses only the missing ones.
         Returns status "processing" without starting a duplicate task if the same
         version is already being processed.
         """
-        _require_ready_song(song_id)
-        vstatus = storage.version_status(
+        song = storage.load_song(song_id)
+        if song is None or song.status not in (
+            SongStatus.QUEUED,
+            SongStatus.SPLITTING,
+        ):
+            _require_ready_song(song_id)
+        status = renderer.render_version(
             song_id, params.pitch_semitones, params.tempo_ratio
-        )
-        if vstatus == VersionStatus.READY:
-            return BulkProcessResponse(
-                song_id=song_id,
-                pitch_semitones=params.pitch_semitones,
-                tempo_ratio=params.tempo_ratio,
-                status="ready",
-            )
-        if (song_id, params.pitch_semitones, params.tempo_ratio) in _in_progress:
-            return BulkProcessResponse(
-                song_id=song_id,
-                pitch_semitones=params.pitch_semitones,
-                tempo_ratio=params.tempo_ratio,
-                status="processing",
-            )
-        # Add to _in_progress synchronously in the endpoint — before scheduling
-        # the background task — so that any getVersions call arriving after this
-        # response is sent will immediately see status="processing".  The task
-        # itself only owns the cleanup (discard in its finally block).
-        _in_progress.add((song_id, params.pitch_semitones, params.tempo_ratio))
-        background_tasks.add_task(
-            _process_version_task, song_id, params.pitch_semitones, params.tempo_ratio
         )
         return BulkProcessResponse(
             song_id=song_id,
             pitch_semitones=params.pitch_semitones,
             tempo_ratio=params.tempo_ratio,
-            status="processing",
+            status="ready" if status == VersionStatus.READY else "processing",
         )
 
     @router.delete(
@@ -807,8 +663,7 @@ def _song_router() -> APIRouter:
             raise HTTPException(
                 status_code=400, detail="Cannot delete the default version."
             )
-        count = storage.delete_version(song_id, pitch, tempo)
-        if count == 0:
+        if not renderer.delete_version(song_id, pitch, tempo):
             raise HTTPException(status_code=404, detail="Version not found.")
 
     @router.get("/health")
@@ -831,6 +686,21 @@ def _song_router() -> APIRouter:
 # ---------------------------------------------------------------------------
 # Helper functions
 # ---------------------------------------------------------------------------
+
+
+async def _rendered_stem(
+    song_id: str, stem: StemName, pitch: float, tempo: float
+) -> Path:
+    """Wait for a rendered stem without blocking the event loop."""
+    future = renderer.render_stem(song_id, stem, pitch, tempo)
+    try:
+        # Shielded: the future is shared, so one caller giving up must not
+        # cancel it for the others.
+        return await asyncio.shield(asyncio.wrap_future(future))
+    except VersionDeletedError as exc:
+        raise HTTPException(status_code=404, detail="Version was deleted.") from exc
+    except AudioProcessorError as exc:
+        raise HTTPException(status_code=500, detail="Audio processing failed") from exc
 
 
 def _require_ready_song(song_id: str) -> Song:

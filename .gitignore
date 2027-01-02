@@ -7,6 +7,7 @@
 data/uploads/*/
 data/stems/*/
 data/processed/*/
+data/songs/
 
 # ============================================================
 # Python (standard GitHub template)

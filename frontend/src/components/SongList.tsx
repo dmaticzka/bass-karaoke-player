@@ -41,6 +41,8 @@ export function SongList({ onLoadSong }: Props) {
   const handleDelete = async (id: string) => {
     if (!confirm("Delete this song and all its stems?")) return;
     await api.deleteSong(id);
+    const { activeSong: open, setActiveSong } = usePlayerStore.getState();
+    if (open?.id === id) setActiveSong(null);
     const data = await api.getSongs();
     setSongs(data.songs);
   };

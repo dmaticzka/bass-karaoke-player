@@ -50,7 +50,7 @@ export default function App() {
     // Record last-used timestamp; update store on success so sort order refreshes
     void api.touchSong(song.id).then((updated) => {
       updateSong(updated);
-      setActiveSong(updated);
+      if (usePlayerStore.getState().activeSong?.id === updated.id) setActiveSong(updated);
     }).catch(() => {
       // Non-fatal: sort order may not refresh if touch fails
     });

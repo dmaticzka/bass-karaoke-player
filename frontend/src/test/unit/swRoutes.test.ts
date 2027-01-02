@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isStemsCacheRoute } from "../../swRoutes";
+import { isSongDataRoute, isStemsCacheRoute } from "../../swRoutes";
 
 describe("isStemsCacheRoute", () => {
   // --- URLs that must be cached in bass-karaoke-stems-v1 ---
@@ -38,5 +38,19 @@ describe("isStemsCacheRoute", () => {
   it("does not match unrelated API paths", () => {
     expect(isStemsCacheRoute("/api/config")).toBe(false);
     expect(isStemsCacheRoute("/api/health")).toBe(false);
+  });
+});
+
+describe("isSongDataRoute", () => {
+  it("matches song metadata and version list endpoints", () => {
+    expect(isSongDataRoute("/api/songs/abc")).toBe(true);
+    expect(isSongDataRoute("/api/songs/abc/versions")).toBe(true);
+  });
+
+  it("does not match audio, the song list or other endpoints", () => {
+    expect(isSongDataRoute("/api/songs/abc/stems/bass")).toBe(false);
+    expect(isSongDataRoute("/api/songs/abc/original-audio")).toBe(false);
+    expect(isSongDataRoute("/api/songs")).toBe(false);
+    expect(isSongDataRoute("/api/config")).toBe(false);
   });
 });

@@ -169,6 +169,7 @@ bass-karaoke-player/
 │   │   ├── __init__.py
 │   │   ├── main.py          # FastAPI application
 │   │   ├── audio_processor.py  # demucs + rubberband wrappers
+│   │   ├── rendering.py        # renders, reports and deletes song versions
 │   │   ├── models.py        # Pydantic data models
 │   │   └── storage.py       # File storage management
 │   ├── tests/

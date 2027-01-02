@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { Target } from "../audio/versionLoader";
 import type { AppTab, EqBand, ServerConfig, Song, Version, LoopHistoryItem } from "../types";
 import { DEFAULT_EQ_BANDS } from "../types";
 
@@ -46,6 +47,9 @@ interface PlayerState {
   songSortOrder: SongSortOrder;
   // Original audio mode
   isOriginalActive: boolean;
+  // What is being loaded into the player, and why the last attempt failed
+  pendingTarget: Target | null;
+  loadError: string | null;
 }
 
 interface PlayerActions {
@@ -89,10 +93,10 @@ interface PlayerActions {
   setIsOriginalActive: (v: boolean) => void;
 }
 
-const defaultStemEqFor = (stems: string[]): Record<string, EqBand[]> => {
+const stemEqFor = (stems: string[], bands: EqBand[]): Record<string, EqBand[]> => {
   const result: Record<string, EqBand[]> = {};
   for (const s of stems) {
-    result[s] = DEFAULT_EQ_BANDS.map((b) => ({ ...b }));
+    result[s] = bands.map((b) => ({ ...b }));
   }
   return result;
 };
@@ -125,6 +129,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set) => ({
   uploadStatus: "",
   songSortOrder: "last-used",
   isOriginalActive: false,
+  pendingTarget: null,
+  loadError: null,
 
   setSongs: (songs) => set({ songs }),
   updateSong: (song) =>
@@ -152,7 +158,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set) => ({
       volumes[s] = 1.0;
       mutes[s] = false;
     }
-    set({ stemVolumes: volumes, stemMuted: mutes, stemEq: defaultStemEqFor(stems) });
+    set((state) => ({
+      stemVolumes: volumes,
+      stemMuted: mutes,
+      stemEq: stemEqFor(stems, state.globalEq),
+    }));
   },
   restoreStemControls: (volumes, mutes) => set({ stemVolumes: volumes, stemMuted: mutes }),
   setActiveVersion: (pitch, tempo) => set({ activeVersion: { pitch, tempo } }),

@@ -132,6 +132,31 @@ class SongStorage:
             .replace(".", "d")
         )
 
+    def version_tag(self, pitch: float, tempo: float) -> str:
+        """Return the identifier under which a version is stored."""
+        return self._make_version_tag(pitch, tempo)
+
+    def remove_incomplete_versions(self, song_id: str, stems: list[StemName]) -> None:
+        """Delete temporary files and versions lacking any of *stems*.
+
+        Files of the default version are left alone.
+        """
+        proc_dir = self.processed_output_dir(song_id)
+        if not stems or not proc_dir.exists():
+            return
+        for tmp in proc_dir.glob("*.tmp"):
+            tmp.unlink(missing_ok=True)
+        default = self._make_version_tag(0.0, 1.0)
+        meta = self.read_version_meta(song_id)
+        tags = set(meta) | {p.stem.split("_", 1)[1] for p in proc_dir.glob("*_*.mp3")}
+        for tag in tags - {default}:
+            if all((proc_dir / f"{s.value}_{tag}.mp3").exists() for s in stems):
+                continue
+            for path in proc_dir.glob(f"*_{tag}.mp3"):
+                path.unlink(missing_ok=True)
+            if meta.pop(tag, None) is not None:
+                self.write_version_meta(song_id, meta)
+
     def _version_meta_path(self, song_id: str) -> Path:
         return self.processed_output_dir(song_id) / "versions.json"
 
