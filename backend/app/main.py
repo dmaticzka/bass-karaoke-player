@@ -101,6 +101,17 @@ process_executor: concurrent.futures.ThreadPoolExecutor = (
 _in_progress: set[tuple[str, float, float]] = set()
 
 
+def _fail_interrupted_splits() -> None:
+    """Split jobs do not survive a restart, so mark unfinished ones as failed."""
+    for song in storage.list_songs():
+        if song.status in (SongStatus.QUEUED, SongStatus.SPLITTING):
+            storage.update_status(
+                song.id,
+                SongStatus.ERROR,
+                error_message="Interrupted by a server restart",
+            )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     global storage, splitter, processor, split_semaphore, process_executor  # noqa: PLW0603
@@ -111,6 +122,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     process_executor = concurrent.futures.ThreadPoolExecutor(
         max_workers=MAX_PROCESS_WORKERS
     )
+    _fail_interrupted_splits()
     yield
 
 
@@ -296,23 +308,22 @@ def _split_song_task(song_id: str) -> None:
     input_path = audio_files[0]
     stems_out_dir = storage.stems_output_dir(song_id)
 
+    available: list[StemName] = []
     try:
         stem_map = splitter.split(input_path, stems_out_dir)
-    except AudioProcessorError:
+        # Copy stems to expected locations in storage
+        for stem, src_path in stem_map.items():
+            dest = storage.stem_path(song_id, stem)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if src_path != dest:
+                shutil.copy2(src_path, dest)
+            available.append(stem)
+    except Exception:
         logger.exception("Stem splitting failed for %s", song_id)
         storage.update_status(
             song_id, SongStatus.ERROR, error_message="Stem splitting failed"
         )
         return
-
-    # Copy stems to expected locations in storage
-    available: list[StemName] = []
-    for stem, src_path in stem_map.items():
-        dest = storage.stem_path(song_id, stem)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if src_path != dest:
-            shutil.copy2(src_path, dest)
-        available.append(stem)
 
     storage.update_status(song_id, SongStatus.READY, stems=available)
     logger.info("Stem splitting complete for %s", song_id)

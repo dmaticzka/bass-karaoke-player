@@ -2014,3 +2014,45 @@ class TestSplitQueue:
             c.get("/api/health")
         # A fresh semaphore with capacity 2 must not be locked.
         assert not main_module.split_semaphore.locked()
+
+
+# ---------------------------------------------------------------------------
+# Interrupted or unexpectedly failing stem splits
+# ---------------------------------------------------------------------------
+
+
+def test_unexpected_split_error_sets_error_status(data_dir: Path) -> None:
+    import backend.app.main as main_module
+
+    storage = SongStorage(data_dir)
+    song = storage.create_song("song.mp3")
+    storage.upload_path(song.id, "song.mp3").write_bytes(b"\x00")
+    main_module.storage = storage
+    main_module.splitter = MagicMock()
+    main_module.splitter.split.side_effect = OSError("disk full")
+
+    main_module._split_song_task(song.id)
+
+    updated = storage.load_song(song.id)
+    assert updated is not None
+    assert updated.status == SongStatus.ERROR
+
+
+@pytest.mark.parametrize("status", [SongStatus.QUEUED, SongStatus.SPLITTING])
+def test_startup_marks_interrupted_splits_as_failed(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, status: SongStatus
+) -> None:
+    import backend.app.main as main_module
+
+    storage = SongStorage(data_dir)
+    song = storage.create_song("song.mp3")
+    storage.update_status(song.id, status)
+    monkeypatch.setattr(main_module, "DATA_DIR", data_dir)
+
+    with TestClient(create_app()):
+        pass
+
+    updated = storage.load_song(song.id)
+    assert updated is not None
+    assert updated.status == SongStatus.ERROR
+    assert updated.error_message == "Interrupted by a server restart"
