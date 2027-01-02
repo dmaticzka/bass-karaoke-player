@@ -651,6 +651,26 @@ a:hover { text-decoration: underline; }
   padding: 0;
   font-size: inherit;
 }
+.loop-history-name,
+.loop-history-name-input {
+  flex: 1;
+  min-width: 0;
+}
+.loop-history-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+}
+.loop-history-name-input {
+  font: inherit;
+  color: var(--color-text);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+  padding: 0 0.3rem;
+}
+.loop-history-rename,
 .loop-history-remove {
   flex-shrink: 0;
   background: none;
@@ -663,6 +683,7 @@ a:hover { text-decoration: underline; }
   border-radius: 3px;
   transition: color 0.15s, background 0.15s;
 }
+.loop-history-rename:hover,
 .loop-history-remove:hover {
   color: var(--color-text);
   background: rgba(255, 255, 255, 0.08);

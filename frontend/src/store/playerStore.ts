@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AppTab, EqBand, ServerConfig, Song, Version } from "../types";
+import type { AppTab, EqBand, ServerConfig, Song, Version, LoopHistoryItem } from "../types";
 import { DEFAULT_EQ_BANDS } from "../types";
 
 export type EqMode = "global" | "per-stem";
@@ -29,7 +29,7 @@ interface PlayerState {
   loopEnabled: boolean;
   loopStart: number | null;
   loopEnd: number | null;
-  loopHistory: Array<{ a: number | null; b: number | null }>;
+  loopHistory: LoopHistoryItem[];
   // EQ
   eqMode: EqMode;
   activeStemForEq: string | null;
@@ -71,10 +71,11 @@ interface PlayerActions {
   setLoopEnabled: (v: boolean) => void;
   setLoopStart: (v: number | null) => void;
   setLoopEnd: (v: number | null) => void;
-  pushLoopHistoryItem: (item: { a: number | null; b: number | null }) => void;
+  pushLoopHistoryItem: (item: LoopHistoryItem) => void;
   removeLoopHistoryItem: (index: number) => void;
+  renameLoopHistoryItem: (index: number, name: string) => void;
   clearLoopHistory: () => void;
-  setLoopHistory: (items: Array<{ a: number | null; b: number | null }>) => void;
+  setLoopHistory: (items: LoopHistoryItem[]) => void;
   setEqMode: (mode: EqMode) => void;
   setActiveStemForEq: (stem: string | null) => void;
   setGlobalEqBand: (bandIndex: number, gain: number) => void;
@@ -162,6 +163,12 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set) => ({
   pushLoopHistoryItem: (item) => set((s) => ({ loopHistory: [item, ...s.loopHistory] })),
   removeLoopHistoryItem: (index) =>
     set((s) => ({ loopHistory: s.loopHistory.filter((_, i) => i !== index) })),
+  renameLoopHistoryItem: (index, name) =>
+    set((s) => ({
+      loopHistory: s.loopHistory.map((item, i) =>
+        i !== index ? item : { a: item.a, b: item.b, ...(name && { name }) },
+      ),
+    })),
   clearLoopHistory: () => set({ loopHistory: [] }),
   setLoopHistory: (loopHistory) => set({ loopHistory }),
   setEqMode: (eqMode) => set({ eqMode }),

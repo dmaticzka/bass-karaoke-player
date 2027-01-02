@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { usePlayerStore } from "../store/playerStore";
+import type { LoopHistoryItem } from "../types";
 
 interface Props {
   onLoopToggle: () => void;
@@ -18,6 +19,7 @@ interface Props {
   onRestoreHistoryItem: (index: number) => void;
   onRemoveHistoryItem: (index: number) => void;
   onClearLoopHistory: () => void;
+  onRenameHistoryItem: (index: number, name: string) => void;
 }
 
 function fmtTime(secs: number): string {
@@ -30,6 +32,50 @@ function fmtTime(secs: number): string {
 }
 
 const AB_ADJUST_STEPS = [-10, -5, -1, 1, 5, 10] as const;
+
+function LoopNameInput({
+  label,
+  initialName,
+  onSave,
+  onCancel,
+}: {
+  label: string;
+  initialName: string;
+  onSave: (name: string) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState(initialName);
+  // Removing a focused input can fire blur after Enter or Escape.
+  const done = useRef(false);
+
+  const finish = (save: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    if (save) onSave(name.trim());
+    else onCancel();
+  };
+
+  return (
+    <input
+      type="text"
+      className="loop-history-name-input"
+      aria-label={label}
+      placeholder="Name"
+      maxLength={60}
+      autoFocus
+      value={name}
+      onChange={(e) => setName(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Enter") finish(true);
+        if (e.key === "Escape") finish(false);
+      }}
+      onBlur={() => finish(true)}
+    />
+  );
+}
 
 export function LoopSection({
   onLoopToggle,
@@ -48,6 +94,7 @@ export function LoopSection({
   onRestoreHistoryItem,
   onRemoveHistoryItem,
   onClearLoopHistory,
+  onRenameHistoryItem,
 }: Props) {
   const duration = usePlayerStore((s) => s.duration);
   const loopEnabled = usePlayerStore((s) => s.loopEnabled);
@@ -59,6 +106,8 @@ export function LoopSection({
   const effectiveB = loopEnd ?? duration;
 
   const [loopCollapsed, setLoopCollapsed] = useState(false);
+  // Tracked by object, not index, so adding or removing entries cannot move the editor.
+  const [editingItem, setEditingItem] = useState<LoopHistoryItem | null>(null);
 
   return (
     <div className="loop-section">
@@ -283,10 +332,26 @@ export function LoopSection({
               onClick={() => onRestoreHistoryItem(i)}
               role="button"
               tabIndex={0}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onRestoreHistoryItem(i); }}
-              aria-label={`Restore interval ${i + 1}`}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === "Enter" || e.key === " ") onRestoreHistoryItem(i);
+              }}
+              aria-label={`Restore interval ${i + 1}${item.name ? `: ${item.name}` : ""}`}
             >
               <span className="loop-history-label">#{i + 1}</span>
+              {editingItem === item ? (
+                <LoopNameInput
+                  label={`Name for interval ${i + 1}`}
+                  initialName={item.name ?? ""}
+                  onSave={(name) => {
+                    setEditingItem(null);
+                    onRenameHistoryItem(i, name);
+                  }}
+                  onCancel={() => setEditingItem(null)}
+                />
+              ) : (
+                item.name && <span className="loop-history-name">{item.name}</span>
+              )}
               <button
                 className="loop-history-restore"
                 aria-hidden="true"
@@ -296,6 +361,14 @@ export function LoopSection({
                 {item.a !== null ? fmtTime(item.a) : "—"}
                 {" \u2013 "}
                 {item.b !== null ? fmtTime(item.b) : "—"}
+              </button>
+              <button
+                className="loop-history-rename"
+                aria-label={`Rename interval ${i + 1}`}
+                title={`Rename interval ${i + 1}`}
+                onClick={(e) => { e.stopPropagation(); setEditingItem(item); }}
+              >
+                ✎
               </button>
               <button
                 className="loop-history-remove"

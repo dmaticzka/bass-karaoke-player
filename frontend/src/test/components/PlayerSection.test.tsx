@@ -1138,6 +1138,51 @@ describe("PlayerSection", () => {
 
     // ── Song load ────────────────────────────────────────────────────────────
 
+    it("renaming an interval persists its name", async () => {
+      usePlayerStore.setState({ activeSong: readySong });
+      await act(async () => { render(<PlayerSection />); });
+      await act(async () => {
+        usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50 }] });
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Rename interval 1" }));
+      const input = screen.getByRole("textbox", { name: "Name for interval 1" });
+      fireEvent.change(input, { target: { value: "Chorus" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(window.localStorage.setItem).toHaveBeenCalledWith(
+        "bass-karaoke-player:loop-history:s1",
+        JSON.stringify([{ a: 10, b: 50, name: "Chorus" }]),
+      );
+    });
+
+    it("clearing a name removes it from the stored interval", async () => {
+      usePlayerStore.setState({ activeSong: readySong });
+      await act(async () => { render(<PlayerSection />); });
+      await act(async () => {
+        usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50, name: "Chorus" }] });
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Rename interval 1" }));
+      const input = screen.getByRole("textbox", { name: "Name for interval 1" });
+      fireEvent.change(input, { target: { value: " " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(window.localStorage.setItem).toHaveBeenCalledWith(
+        "bass-karaoke-player:loop-history:s1",
+        JSON.stringify([{ a: 10, b: 50 }]),
+      );
+    });
+
+    it("song load restores names and drops invalid ones", async () => {
+      vi.mocked(window.localStorage.getItem).mockImplementation((key: string) => {
+        if (key !== "bass-karaoke-player:loop-history:s1") return null;
+        return JSON.stringify([{ a: 1, b: 2, name: "Intro" }, { a: 3, b: 4, name: 7 }]);
+      });
+      usePlayerStore.setState({ activeSong: readySong });
+      await act(async () => { render(<PlayerSection />); });
+      expect(usePlayerStore.getState().loopHistory).toStrictEqual([
+        { a: 1, b: 2, name: "Intro" },
+        { a: 3, b: 4 },
+      ]);
+    });
+
     it("song load resets loopHistory to empty when no stored history", async () => {
       // getItem returns null (from beforeEach stub) → empty history
       usePlayerStore.setState({

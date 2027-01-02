@@ -111,3 +111,9 @@ export const STEM_COLORS: Record<StemName, string> = {
 };
 
 export type AppTab = "library" | "player" | "eq";
+
+export interface LoopHistoryItem {
+  a: number | null;
+  b: number | null;
+  name?: string;
+}
