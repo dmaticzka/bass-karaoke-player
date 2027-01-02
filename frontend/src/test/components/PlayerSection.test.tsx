@@ -1510,3 +1510,69 @@ describe("PlayerSection split completion", () => {
     expect(api.getSong).not.toHaveBeenCalled();
   });
 });
+
+describe("PlayerSection version requests during splitting", () => {
+  const splitting: Song = { ...readySong, status: "splitting", stems: [] };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(useOnlineStatus).mockReturnValue(true);
+    vi.mocked(api.getVersions).mockRejectedValue(new Error("not ready"));
+    vi.mocked(api.createVersion).mockResolvedValue(undefined as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const renderSplitting = async () => {
+    usePlayerStore.setState({ activeSong: splitting });
+    await act(async () => {
+      render(<PlayerSection />);
+    });
+    await act(async () => {
+      usePlayerStore.setState({ pitch: 2 });
+    });
+  };
+
+  it("Apply requests the version and leaves the original playing", async () => {
+    await renderSplitting();
+    await act(async () => {
+      fireEvent.click(document.querySelector("#play-pause-btn")!);
+    });
+    const eng = await import("../../audio/engine");
+    vi.mocked(eng.stopSources).mockClear();
+    vi.mocked(eng.clearOriginalNode).mockClear();
+    await act(async () => {
+      fireEvent.click(document.querySelector("#apply-btn")!);
+    });
+    expect(api.createVersion).toHaveBeenCalledWith("s1", { pitch_semitones: 2, tempo_ratio: 1 });
+    expect(eng.stopSources).not.toHaveBeenCalled();
+    expect(eng.clearOriginalNode).not.toHaveBeenCalled();
+    expect(usePlayerStore.getState().isOriginalActive).toBe(true);
+    expect(usePlayerStore.getState().versions).toHaveLength(1);
+  });
+
+  it("Reset only resets the sliders", async () => {
+    await renderSplitting();
+    const eng = await import("../../audio/engine");
+    vi.mocked(eng.clearOriginalNode).mockClear();
+    await act(async () => {
+      fireEvent.click(document.querySelector("#reset-btn")!);
+    });
+    expect(usePlayerStore.getState().pitch).toBe(0);
+    expect(eng.clearOriginalNode).not.toHaveBeenCalled();
+  });
+
+  it("drops the pending version when the split fails", async () => {
+    await renderSplitting();
+    await act(async () => {
+      fireEvent.click(document.querySelector("#precalculate-btn")!);
+    });
+    vi.mocked(api.getSong).mockResolvedValue({ ...splitting, status: "error" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(usePlayerStore.getState().versions).toEqual([]);
+  });
+});

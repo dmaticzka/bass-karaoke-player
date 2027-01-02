@@ -340,7 +340,10 @@ async def _enqueue_split_task(song_id: str) -> None:
         logger.info("Stem splitting queued for %s (all worker slots busy)", song_id)
     async with split_semaphore:
         storage.update_status(song_id, SongStatus.SPLITTING)
-        await asyncio.to_thread(_split_song_task, song_id)
+        try:
+            await asyncio.to_thread(_split_song_task, song_id)
+        finally:
+            renderer.split_finished(song_id)
 
 
 # ---------------------------------------------------------------------------
@@ -612,12 +615,20 @@ def _song_router() -> APIRouter:
     ) -> BulkProcessResponse:
         """Pre-cache all stems for the given pitch/tempo pair in the background.
 
+        While the song is still being split, the request is remembered and
+        rendered afterwards.
+
         Idempotent: returns status "ready" immediately if all stems already exist.
         If only some stems are cached (partial), reprocesses only the missing ones.
         Returns status "processing" without starting a duplicate task if the same
         version is already being processed.
         """
-        _require_ready_song(song_id)
+        song = storage.load_song(song_id)
+        if song is None or song.status not in (
+            SongStatus.QUEUED,
+            SongStatus.SPLITTING,
+        ):
+            _require_ready_song(song_id)
         status = renderer.render_version(
             song_id, params.pitch_semitones, params.tempo_ratio
         )

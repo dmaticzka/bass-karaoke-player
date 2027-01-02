@@ -268,3 +268,38 @@ def test_close_fails_queued_renders(
     renderer.close()
     with pytest.raises(VersionDeletedError):
         queued.result(TIMEOUT)
+
+
+def test_version_requested_during_splitting_is_rendered_afterwards(
+    renderer: VersionRenderer, storage: SongStorage, processor: FakeProcessor
+) -> None:
+    song_id = make_song(storage)
+    storage.update_status(song_id, SongStatus.SPLITTING)
+    assert renderer.render_version(song_id, 2.0, 1.0) == VersionStatus.PROCESSING
+    assert renderer.versions(song_id) == [(2.0, 1.0, VersionStatus.PROCESSING)]
+    assert processor.calls == []
+
+    storage.update_status(song_id, SongStatus.READY)
+    renderer.split_finished(song_id)
+
+    wait_until(lambda: ready(renderer, song_id, 2.0))
+    assert len(processor.calls) == len(STEMS)
+
+
+@pytest.mark.parametrize("outcome", ["failed", "deleted"])
+def test_deferred_version_is_dropped(
+    renderer: VersionRenderer,
+    storage: SongStorage,
+    processor: FakeProcessor,
+    outcome: str,
+) -> None:
+    song_id = make_song(storage)
+    storage.update_status(song_id, SongStatus.QUEUED)
+    renderer.render_version(song_id, 2.0, 1.0)
+    if outcome == "failed":
+        storage.update_status(song_id, SongStatus.ERROR)
+    else:
+        renderer.delete_song(song_id)
+    renderer.split_finished(song_id)
+    assert renderer.versions(song_id) == []
+    assert processor.calls == []

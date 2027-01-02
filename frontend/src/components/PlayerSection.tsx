@@ -121,6 +121,10 @@ export function PlayerSection() {
 
   const isOnline = useOnlineStatus();
 
+  // A song can be loaded before it is split, to play the original meanwhile.
+  const splitPending =
+    activeSong?.status === "queued" || activeSong?.status === "splitting";
+
   const versionPollRef = useRef<number | null>(null);
   const loadRequestRef = useRef(0);
   const lastSelectedVersionsRef = useRef<LastSelectedVersionsBySong>(
@@ -644,6 +648,8 @@ export function PlayerSection() {
   // -----------------------------------------------------------------------
   const handleApply = async () => {
     if (!activeSong) return;
+    // No stems to load yet: only request the version and keep the original.
+    if (splitPending) return handlePrecalculate();
     const pitchSemitones = pitch;
     const tempoRatio = tempo / 100;
     const wasPlaying = isPlaying;
@@ -707,7 +713,7 @@ export function PlayerSection() {
   const handleReset = async () => {
     setPitch(0);
     setTempo(100);
-    if (!activeSong) return;
+    if (!activeSong || splitPending) return;
     const wasPlaying = isPlaying;
     const savedOffset = getCurrentPos();
     const requestId = beginLoadRequest();
@@ -874,10 +880,6 @@ export function PlayerSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSong?.id]);
 
-  // A song can be loaded before it is split, to play the original meanwhile.
-  const splitPending =
-    activeSong?.status === "queued" || activeSong?.status === "splitting";
-
   useEffect(() => {
     if (!activeSong || !splitPending) return;
     const timer = window.setInterval(async () => {
@@ -902,6 +904,10 @@ export function PlayerSection() {
       awaitedSplitRef.current = null;
       initStemControls(activeSong.stems);
       void fetchVersions();
+    } else if (awaitedSplitRef.current === activeSong.id) {
+      awaitedSplitRef.current = null;
+      stopVersionPolling();
+      setVersions([]);
     }
   }, [activeSong?.id, activeSong?.status]);
 

@@ -1797,3 +1797,32 @@ def test_processed_stem_rejects_out_of_range_parameters(
 ) -> None:
     resp = client.get(f"/api/songs/any/stems/bass/processed?{query}")
     assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("status", [SongStatus.QUEUED, SongStatus.SPLITTING])
+def test_version_requested_during_splitting_is_rendered_afterwards(
+    client: TestClient, status: SongStatus
+) -> None:
+    import backend.app.main as main_module
+
+    storage = main_module.storage
+    song = storage.create_song("song.mp3")
+    storage.update_status(song.id, status)
+
+    resp = client.post(
+        f"/api/songs/{song.id}/versions",
+        json={"pitch_semitones": 2.0, "tempo_ratio": 1.0},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "processing"
+
+    def finish_split(song_id: str) -> None:
+        storage.update_status(song_id, SongStatus.READY, stems=list(StemName))
+
+    with (
+        patch("backend.app.main._split_song_task", finish_split),
+        patch.object(main_module.renderer, "split_finished") as split_finished,
+    ):
+        asyncio.run(main_module._enqueue_split_task(song.id))
+
+    split_finished.assert_called_once_with(song.id)

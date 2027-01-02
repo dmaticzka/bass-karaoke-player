@@ -6,7 +6,8 @@ goes through :class:`VersionRenderer`, which guarantees that
 * each stem is rendered at most once at a time,
 * a rendered file appears under its final name only once it is complete,
 * at most *max_workers* renders run at once, awaited ones first,
-* a deletion wins over renders that are still queued or running.
+* a deletion wins over renders that are still queued or running,
+* a version requested before its song is split is rendered afterwards.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Protocol
 
 from backend.app.audio_processor import AudioProcessorError
-from backend.app.models import Song, StemName, VersionStatus
+from backend.app.models import Song, SongStatus, StemName, VersionStatus
 from backend.app.storage import SongStorage
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,8 @@ class VersionRenderer:
         self._queue: list[tuple[int, int, _Job]] = []
         self._order = itertools.count()
         self._failed: set[VersionKey] = set()
+        # Requested while the song was being split: (pitch, tempo) by song.
+        self._deferred: dict[str, set[tuple[float, float]]] = {}
         self._workers: list[threading.Thread] = []
         self._closed = False
 
@@ -132,6 +135,9 @@ class VersionRenderer:
             song = self._storage.load_song(song_id)
             if _is_default(pitch, tempo) or song is None:
                 return VersionStatus.READY
+            if song.status in (SongStatus.QUEUED, SongStatus.SPLITTING):
+                self._deferred.setdefault(song_id, set()).add((pitch, tempo))
+                return VersionStatus.PROCESSING
             if self._is_complete(song, pitch, tempo):
                 self._storage.touch_version(song_id, pitch, tempo)
                 return VersionStatus.READY
@@ -141,12 +147,24 @@ class VersionRenderer:
                     self._submit(song_id, stem, pitch, tempo, _BACKGROUND)
             return VersionStatus.PROCESSING
 
+    def split_finished(self, song_id: str) -> None:
+        """Render what was requested during the split, unless the split failed."""
+        with self._lock:
+            requested = self._deferred.pop(song_id, set())
+            song = self._storage.load_song(song_id)
+            if song is None or song.status != SongStatus.READY:
+                return
+            for pitch, tempo in requested:
+                self.render_version(song_id, pitch, tempo)
+
     # ------------------------------------------------------------------
     # Status
     # ------------------------------------------------------------------
 
     def status(self, song_id: str, pitch: float, tempo: float) -> VersionStatus:
         with self._lock:
+            if (pitch, tempo) in self._deferred.get(song_id, ()):
+                return VersionStatus.PROCESSING
             status = self._storage.version_status(song_id, pitch, tempo)
             if status == VersionStatus.READY or _is_default(pitch, tempo):
                 return VersionStatus.READY
@@ -164,6 +182,7 @@ class VersionRenderer:
                 for job in self._jobs.values()
                 if job.song_id == song_id
             ]
+            pairs += self._deferred.get(song_id, ())
             return [
                 (pitch, tempo, self.status(song_id, pitch, tempo))
                 for pitch, tempo in dict.fromkeys(pairs)
@@ -191,6 +210,7 @@ class VersionRenderer:
         with self._lock:
             self._cancel(lambda job: job.song_id == song_id)
             self._failed = {v for v in self._failed if v[0] != song_id}
+            self._deferred.pop(song_id, None)
             return self._storage.delete_song(song_id)
 
     def remove_leftovers(self) -> None:
