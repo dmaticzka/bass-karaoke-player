@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent } from "@testing-library/react";
 import { PlayerSection } from "../../components/PlayerSection";
 import { usePlayerStore } from "../../store/playerStore";
@@ -13,6 +13,7 @@ import type { Song } from "../../types";
 
 vi.mock("../../api/client", () => ({
   api: {
+    getSong: vi.fn(),
     getVersions: vi.fn(),
     createVersion: vi.fn(),
     processStem: vi.fn(),
@@ -1450,5 +1451,62 @@ describe("PlayerSection playback and state regressions", () => {
     });
     expect(usePlayerStore.getState().versions).toEqual([]);
     vi.useRealTimers();
+  });
+});
+
+describe("PlayerSection split completion", () => {
+  const splitting: Song = { ...readySong, status: "splitting", stems: [] };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(useOnlineStatus).mockReturnValue(true);
+    vi.mocked(api.getVersions).mockRejectedValue(new Error("not ready"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const renderSplitting = async () => {
+    usePlayerStore.setState({ activeSong: splitting });
+    await act(async () => {
+      render(<PlayerSection />);
+    });
+  };
+
+  const finishSplit = async () => {
+    vi.mocked(api.getSong).mockResolvedValue(readySong);
+    vi.mocked(api.getVersions).mockResolvedValue({
+      versions: [{ pitch_semitones: 0, tempo_ratio: 1.0, is_default: true, status: "ready" }],
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+  };
+
+  it("offers the stems once the split finishes without interrupting the original", async () => {
+    await renderSplitting();
+    await act(async () => {
+      fireEvent.click(document.querySelector("#play-pause-btn")!);
+    });
+    const eng = await import("../../audio/engine");
+    vi.mocked(eng.stopSources).mockClear();
+    await finishSplit();
+    expect(document.querySelector(".version-item")).toBeInTheDocument();
+    expect(usePlayerStore.getState().activeSong?.stems).toEqual(readySong.stems);
+    expect(usePlayerStore.getState().stemVolumes["bass"]).toBe(1);
+    expect(usePlayerStore.getState().isOriginalActive).toBe(true);
+    expect(usePlayerStore.getState().isPlaying).toBe(true);
+    expect(eng.stopSources).not.toHaveBeenCalled();
+  });
+
+  it("stops checking once the song is ready", async () => {
+    await renderSplitting();
+    await finishSplit();
+    vi.mocked(api.getSong).mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(api.getSong).not.toHaveBeenCalled();
   });
 });

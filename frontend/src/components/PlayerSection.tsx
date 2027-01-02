@@ -91,6 +91,8 @@ export function PlayerSection() {
   const setTempo = usePlayerStore((s) => s.setTempo);
   const setActiveVersion = usePlayerStore((s) => s.setActiveVersion);
   const initStemControls = usePlayerStore((s) => s.initStemControls);
+  const setActiveSong = usePlayerStore((s) => s.setActiveSong);
+  const updateSong = usePlayerStore((s) => s.updateSong);
   const globalEq = usePlayerStore((s) => s.globalEq);
   const isLoading = usePlayerStore((s) => s.isLoading);
 
@@ -871,6 +873,37 @@ export function PlayerSection() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSong?.id]);
+
+  // A song can be loaded before it is split, to play the original meanwhile.
+  const splitPending =
+    activeSong?.status === "queued" || activeSong?.status === "splitting";
+
+  useEffect(() => {
+    if (!activeSong || !splitPending) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const song = await api.getSong(activeSong.id);
+        if (!isStillActive(song.id)) return;
+        updateSong(song);
+        setActiveSong(song);
+      } catch {
+        // try again on the next tick
+      }
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [activeSong?.id, splitPending]);
+
+  const awaitedSplitRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeSong) return;
+    if (splitPending) {
+      awaitedSplitRef.current = activeSong.id;
+    } else if (awaitedSplitRef.current === activeSong.id && activeSong.status === "ready") {
+      awaitedSplitRef.current = null;
+      initStemControls(activeSong.stems);
+      void fetchVersions();
+    }
+  }, [activeSong?.id, activeSong?.status]);
 
   if (!activeSong) {
     // Always render in DOM for E2E compatibility; hidden state via className
