@@ -69,8 +69,13 @@ function LoopNameInput({
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.nativeEvent.isComposing) return;
-        if (e.key === "Enter") finish(true);
-        if (e.key === "Escape") finish(false);
+        if (e.key !== "Enter" && e.key !== "Escape") return;
+        e.preventDefault();
+        const renameButton = e.currentTarget.parentElement?.querySelector<HTMLElement>(
+          ".loop-history-rename",
+        );
+        finish(e.key === "Enter");
+        renameButton?.focus();
       }}
       onBlur={() => finish(true)}
     />
@@ -108,6 +113,8 @@ export function LoopSection({
   const [loopCollapsed, setLoopCollapsed] = useState(false);
   // Tracked by object, not index, so adding or removing entries cannot move the editor.
   const [editingItem, setEditingItem] = useState<LoopHistoryItem | null>(null);
+  // Set on mousedown, because blur closes the editor before the click arrives.
+  const clickEndsEdit = useRef(false);
 
   return (
     <div className="loop-section">
@@ -329,7 +336,11 @@ export function LoopSection({
               key={i}
               className="loop-history-item"
               id={`loop-history-item-${i}`}
-              onClick={() => onRestoreHistoryItem(i)}
+              onMouseDown={() => { clickEndsEdit.current = editingItem === item; }}
+              onClick={() => {
+                if (!clickEndsEdit.current) onRestoreHistoryItem(i);
+                clickEndsEdit.current = false;
+              }}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {

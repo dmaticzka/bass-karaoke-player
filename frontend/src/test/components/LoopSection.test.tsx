@@ -243,6 +243,28 @@ describe("LoopSection", () => {
       expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     });
 
+    it.each(["Enter", "Escape"])("returns focus to the rename button after %s", (key) => {
+      const input = startRename();
+      fireEvent.keyDown(input, { key });
+      expect(screen.getByRole("button", { name: "Rename interval 1" })).toHaveFocus();
+    });
+
+    it("does not restore when a click that started during editing lands on the row", () => {
+      const onRestoreHistoryItem = vi.fn();
+      const input = startRename({ onRestoreHistoryItem });
+      const row = screen.getByRole("button", { name: "Restore interval 1" });
+      fireEvent.mouseDown(input);
+      fireEvent.click(row);
+      fireEvent.mouseDown(row);
+      fireEvent.blur(input);
+      fireEvent.click(row);
+      expect(onRestoreHistoryItem).not.toHaveBeenCalled();
+
+      fireEvent.mouseDown(row);
+      fireEvent.click(row);
+      expect(onRestoreHistoryItem).toHaveBeenCalledExactlyOnceWith(0);
+    });
+
     it("does not restore the interval when Enter is pressed on the rename button", () => {
       const onRestoreHistoryItem = vi.fn();
       usePlayerStore.setState({ loopHistory: [{ a: 10, b: 50 }] });

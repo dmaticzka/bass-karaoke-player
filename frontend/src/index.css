@@ -662,6 +662,9 @@ a:hover { text-decoration: underline; }
   white-space: nowrap;
   color: var(--color-text);
 }
+.loop-history-name ~ .loop-history-restore {
+  flex: none;
+}
 .loop-history-name-input {
   font: inherit;
   color: var(--color-text);
